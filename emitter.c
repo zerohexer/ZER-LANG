@@ -756,6 +756,17 @@ static void emit_alloc_sym_cname(Emitter *e, Symbol *sym);                      
 static void emit_rewritten_node(Emitter *e, Node *node, IRFunc *func);
 static void emit_inttoptr(Emitter *e, Node *node, IRFunc *func);   /* BUG-1058 */
 
+/* BUG-1682: the ONE test for "this IR local holds the null LITERAL". ir_lower
+ * gives a NODE_NULL_LIT the placeholder type `*void` (ZER has no void pointer,
+ * so no other value has it). Three wrap sites (call argument, return, copy)
+ * asked this; the call-argument one asked "any pointer", and a `*opaque`
+ * handed to a `?*opaque` parameter arrived as NULL. */
+static bool ir_type_is_null_placeholder(Type *t) {
+    Type *eff = t ? type_unwrap_distinct(t) : NULL;
+    return eff && type_dispatch_kind(eff) == TYPE_POINTER && eff->pointer.inner &&
+           type_dispatch_kind(eff->pointer.inner) == TYPE_VOID;
+}
+
 /* BUG-1019: the IR_CALL callee text, factored out of the four inline branches
  * that used to emit it together with the opening `(`. Emits ONLY the callee —
  * no paren — so the caller can either open the arg list directly or wrap the
@@ -1204,7 +1215,6 @@ static int emit_once_id(Emitter *e, Node *n) {
     e->once_nodes[e->once_n] = (void *)n;
     return e->once_n++;
 }
-static void emit_defer_stmt(Emitter *e, Node *s, IRFunc *func);
 
 static void emit_ptr_to_elem(Emitter *e, Type *elem, bool is_volatile); /* BUG-1027, defined below */
 
@@ -1539,17 +1549,20 @@ static bool user_type_emitted(Emitter *e, Type *t) {
     return false;
 }
 
-static struct XSlice *xslice_find(Emitter *e, const char *suffix) {
+static struct XSlice *xslice_find(Emitter *e, const char *suffix, bool is_opt2) {
     for (int i = 0; i < e->xslice_count; i++)
-        if (strcmp(e->xslices[i].suffix, suffix) == 0) return &e->xslices[i];
+        if (e->xslices[i].is_opt2 == is_opt2 &&
+            strcmp(e->xslices[i].suffix, suffix) == 0) return &e->xslices[i];
     return NULL;
 }
 
-static void xslice_register(Emitter *e, Type *elem) {
+/* Register `[*]elem` (is_opt2 false), or the nested optional `?elem` whose
+ * `elem` is itself an optional (is_opt2 true, BUG-1683). */
+static void xslice_register_kind(Emitter *e, Type *elem, bool is_opt2) {
     XSBuf b = {0};
     xslice_suffix_append(&b, elem);
     if (!b.p) return;
-    if (!xslice_find(e, b.p)) {
+    if (!xslice_find(e, b.p, is_opt2)) {
         if (e->xslice_count == e->xslice_capacity) {
             int nc = e->xslice_capacity ? e->xslice_capacity * 2 : 16;
             struct XSlice *np = (struct XSlice *)realloc(e->xslices, (size_t)nc * sizeof(struct XSlice));
@@ -1562,8 +1575,12 @@ static void xslice_register(Emitter *e, Type *elem) {
         x->suffix = owned;
         x->elem = type_unwrap_distinct(elem);
         x->emitted = false;
+        x->is_opt2 = is_opt2;
     }
     free(b.p);
+}
+static void xslice_register(Emitter *e, Type *elem) {
+    xslice_register_kind(e, elem, false);
 }
 
 /* pointer set (open addressing) — the visited set for the type walk; the type
@@ -1602,7 +1619,13 @@ static void collect_walk(Emitter *e, XPtrSet *seen, Type *t) {
         collect_walk(e, seen, t->slice.inner);
         break;
     case TYPE_POINTER:  collect_walk(e, seen, t->pointer.inner); break;
-    case TYPE_OPTIONAL: collect_walk(e, seen, t->optional.inner); break;
+    case TYPE_OPTIONAL:
+        /* BUG-1683: `??T` is refused as a written type, but it is the type of
+         * `Ring(?T, N).pop()` — it needs a C name of its own */
+        if (type_dispatch_kind(t->optional.inner) == TYPE_OPTIONAL)
+            xslice_register_kind(e, t->optional.inner, true);
+        collect_walk(e, seen, t->optional.inner);
+        break;
     case TYPE_ARRAY:
         collect_walk(e, seen, t->array.inner);
         collect_walk(e, seen, t->array.sizeof_type);
@@ -1675,7 +1698,7 @@ static bool xslice_deps_ready(Emitter *e, Type *t) {
         if (slice_elem_is_exotic(t->slice.inner)) {
             XSBuf b = {0};
             xslice_suffix_append(&b, t->slice.inner);
-            struct XSlice *x = b.p ? xslice_find(e, b.p) : NULL;
+            struct XSlice *x = b.p ? xslice_find(e, b.p, false) : NULL;
             free(b.p);
             return x && x->emitted;
         }
@@ -1713,6 +1736,14 @@ static void flush_exotic_slices(Emitter *e) {
         for (int i = 0; i < e->xslice_count; i++) {
             struct XSlice *x = &e->xslices[i];
             if (x->emitted || !xslice_deps_ready(e, x->elem)) continue;
+            if (x->is_opt2) {
+                emit(e, "typedef struct { ");
+                emit_type(e, x->elem);
+                emit(e, " value; uint8_t has_value; } _zer_xopt2_%s;\n", x->suffix);
+                x->emitted = true;
+                progress = true;
+                continue;
+            }
             emit(e, "typedef struct { ");
             emit_ptr_to_elem_named(e, x->elem, false, "ptr");
             emit(e, "; size_t len; } _zer_xslice_%s;\n", x->suffix);
@@ -2724,10 +2755,22 @@ static void emit_type(Emitter *e, Type *t) {
             /* ?[*]T → _zer_optslice_T / _zer_xopt_slice_<mangled> (BUG-1027: one query) */
             emit_slice_name(e, opt_inner->slice.inner, false, true);
             break;
-        /* Stage 2 Part B (2026-04-28): exhaustive — fallback to
-         * anonymous struct for any TYPE_KIND not handled above
-         * (rare: ?FuncPtr, ?array, etc.). */
-        case TYPE_OPTIONAL: case TYPE_ARRAY:
+        /* BUG-1683: a nested optional (`Ring(?T, N).pop()`) is the registered
+         * `_zer_xopt2_` typedef. It shared the uN arm below and read
+         * `intn.bits` out of an optional — `_zer_opt_u128`. */
+        case TYPE_OPTIONAL: {
+            XSBuf ob = {0};
+            xslice_suffix_append(&ob, opt_inner);
+            emit(e, "_zer_xopt2_%s", ob.p ? ob.p : "");
+            free(ob.p);
+            break;
+        }
+        /* Not reachable as a VALUE type: `?funcptr` is a null sentinel
+         * (handled above), `?T[N]` / `?Pool` / `?Ring` / `?Arena` / `?Barrier`
+         * / `?Slab` / `?Semaphore` / a bare `?opaque` are refused by
+         * resolve_type, and opt_inner is distinct-unwrapped. They share the uN
+         * arm only to keep the switch exhaustive. */
+        case TYPE_ARRAY:
         case TYPE_FUNC_PTR: case TYPE_OPAQUE: case TYPE_POOL:
         case TYPE_RING: case TYPE_ARENA: case TYPE_BARRIER:
         case TYPE_SLAB: case TYPE_SEMAPHORE: case TYPE_DISTINCT:
@@ -2938,6 +2981,45 @@ static void emit_type_and_name(Emitter *e, Type *t, const char *name, size_t nam
                 emit_type(e, cur->func_ptr.params[i]);
             }
             emit(e, ")");
+            return;
+        }
+    }
+
+    /* BUG-1680: a POINTER to an ARRAY (the type of `&arr`) needs the stars
+     * INSIDE the declarator too: `uint32_t (*name)[4]`. A declaration of this
+     * type is refused by the checker, but the IR holds `&arr` in a temporary
+     * whenever it is an operand (`(*opaque)&arr`, `&a == &b`), and the generic
+     * path emitted `uint32_t[4]* _zer_t0` — not C. */
+    {
+        int ap_stars = 0;
+        Type *cur = type_unwrap_distinct(t);
+        while (cur && type_dispatch_kind(cur) == TYPE_POINTER && cur->pointer.inner) {
+            ap_stars++;
+            cur = cur->pointer.inner;
+            if (type_dispatch_kind(cur) == TYPE_ARRAY) break;
+            cur = type_unwrap_distinct(cur);
+        }
+        if (ap_stars > 0 && cur && type_dispatch_kind(cur) == TYPE_ARRAY) {
+            Type *arr = type_unwrap_distinct(cur);
+            Type *base = arr;
+            while (type_dispatch_kind(base) == TYPE_ARRAY)
+                base = type_unwrap_distinct(base)->array.inner;
+            emit_type(e, base);
+            emit(e, " (");
+            for (int si = 0; si < ap_stars; si++) emit(e, "*");
+            emit(e, "%.*s)", (int)name_len, name);
+            Type *dim = arr;
+            while (type_dispatch_kind(dim) == TYPE_ARRAY) {
+                dim = type_unwrap_distinct(dim);
+                if (dim->array.sizeof_type) {
+                    emit(e, "[sizeof(");
+                    emit_type(e, dim->array.sizeof_type);
+                    emit(e, ")]");
+                } else {
+                    emit(e, "[%llu]", (unsigned long long)dim->array.size);
+                }
+                dim = dim->array.inner;
+            }
             return;
         }
     }
@@ -5501,10 +5583,15 @@ static void emit_expr_impl(Emitter *e, Node *node) {
              * volatile *u32 load is a BusFault on Cortex-M0. */
             emit_inttoptr(e, node, NULL);   /* BUG-1058: one emission, both paths */
         } else if (nlen == 8 && memcmp(name, "ptrtoint", 8) == 0) {
-            /* @ptrtoint(ptr) → (uintptr_t)(ptr) */
+            /* @ptrtoint(ptr) → (uintptr_t)(ptr). BUG-1681: a `*opaque` is
+             * the struct `_zer_opaque {ptr, type_id}` — its address is `.ptr`
+             * (`(uintptr_t)(o)` was refused by GCC). */
             emit(e, "(uintptr_t)(");
-            if (node->intrinsic.arg_count > 0)
+            if (node->intrinsic.arg_count > 0) {
                 emit_expr(e, node->intrinsic.args[0]);
+                emit(e, "%s", nn_null_member(
+                    checker_get_type(e->checker, node->intrinsic.args[0])));
+            }
             emit(e, ")");
         } else if (nlen == 7 && memcmp(name, "barrier", 7) == 0) {
             emit(e, "__atomic_thread_fence(__ATOMIC_SEQ_CST)");
@@ -9279,7 +9366,19 @@ static bool emit_builtin_inline(Emitter *e, Node *node, IRFunc *func) {
              * Verified by inspection of generated C: pre-fix, `chan.pop()`
              * emitted `_zer_ro%d.value=chan.data[chan.tail]; %d.has_value=1;`
              * with NO acquire fence between the load and the tail update. */
-            int t=e->temp_count++; Type *opt=type_optional(e->arena,te->ring.elem); emit(e,"({"); emit_type(e,opt); emit(e," _zer_ro%d={0};if(%.*s.count>0){_zer_ro%d.value=%.*s.data[%.*s.tail];__atomic_thread_fence(__ATOMIC_ACQUIRE);_zer_ro%d.has_value=1;%.*s.tail=(%.*s.tail+1)%%%llu;%.*s.count--;}_zer_ro%d;})",t,(int)ol,on,t,(int)ol,on,(int)ol,on,t,(int)ol,on,(int)ol,on,(unsigned long long)te->ring.count,(int)ol,on,t); return true;
+            int t=e->temp_count++; Type *opt=type_optional(e->arena,te->ring.elem);
+            /* BUG-1686: a Ring of a NULL-SENTINEL element (`*T`, a funcptr):
+             * `?*T` IS the pointer, with no `.value` / `.has_value` — the
+             * struct-form body below was refused by GCC. Empty is NULL; the
+             * declarator goes through emit_type_and_name (a funcptr needs the
+             * name inside it). */
+            if (is_null_sentinel(te->ring.elem)) {
+                char rn[32]; int rl = snprintf(rn, sizeof(rn), "_zer_ro%d", t);
+                emit(e,"({"); emit_type_and_name(e, opt, rn, (size_t)rl);
+                emit(e,"=0;if(%.*s.count>0){_zer_ro%d=%.*s.data[%.*s.tail];__atomic_thread_fence(__ATOMIC_ACQUIRE);%.*s.tail=(%.*s.tail+1)%%%llu;%.*s.count--;}_zer_ro%d;})",(int)ol,on,t,(int)ol,on,(int)ol,on,(int)ol,on,(int)ol,on,(unsigned long long)te->ring.count,(int)ol,on,t);
+                return true;
+            }
+            emit(e,"({"); emit_type(e,opt); emit(e," _zer_ro%d={0};if(%.*s.count>0){_zer_ro%d.value=%.*s.data[%.*s.tail];__atomic_thread_fence(__ATOMIC_ACQUIRE);_zer_ro%d.has_value=1;%.*s.tail=(%.*s.tail+1)%%%llu;%.*s.count--;}_zer_ro%d;})",t,(int)ol,on,t,(int)ol,on,(int)ol,on,t,(int)ol,on,(int)ol,on,(unsigned long long)te->ring.count,(int)ol,on,t); return true;
         }
         if (ml==12 && !memcmp(mn,"push_checked",12) && node->call.arg_count>0) {
             /* ring.push_checked(val) → ?void (null if full).
@@ -10936,10 +11035,14 @@ static void emit_rewritten_node_impl(Emitter *e, Node *node, IRFunc *func) {
             }
             emit(e, ")");
         } else if (nlen == 8 && memcmp(name, "ptrtoint", 8) == 0) {
-            /* @ptrtoint(ptr) → (uintptr_t)(ptr) */
+            /* @ptrtoint(ptr) → (uintptr_t)(ptr); `.ptr` of a `*opaque`
+             * (BUG-1681 — the AST path's twin). */
             emit(e, "(uintptr_t)(");
-            if (node->intrinsic.arg_count > 0)
+            if (node->intrinsic.arg_count > 0) {
                 emit_rewritten_node(e, node->intrinsic.args[0], func);
+                emit(e, "%s", nn_null_member(
+                    checker_get_type(e->checker, node->intrinsic.args[0])));
+            }
             emit(e, ")");
         } else if (nlen == 4 && memcmp(name, "trap", 4) == 0) {
             emit(e, "_zer_trap(\"trap\", __FILE__, __LINE__)");
@@ -12467,6 +12570,23 @@ static void emit_rewritten_node_impl(Emitter *e, Node *node, IRFunc *func) {
                 "    __asm__ __volatile__ (\n"
                 "        \"stm %%0, {r4-r11}\\n\\t\"\n"
                 "        : : \"r\"(_zer_ctx) : \"memory\");\n"
+                /* BUG-1684: RV32 has no `sd` — the 64-bit store refused the build on
+                 * every riscv32 target. One 32-bit word per register there. */
+                "#elif defined(__riscv) && __riscv_xlen == 32\n"
+                "    __asm__ __volatile__ (\n"
+                "        \"sw s0, 0(%%0)\\n\\t\"\n"
+                "        \"sw s1, 4(%%0)\\n\\t\"\n"
+                "        \"sw s2, 8(%%0)\\n\\t\"\n"
+                "        \"sw s3, 12(%%0)\\n\\t\"\n"
+                "        \"sw s4, 16(%%0)\\n\\t\"\n"
+                "        \"sw s5, 20(%%0)\\n\\t\"\n"
+                "        \"sw s6, 24(%%0)\\n\\t\"\n"
+                "        \"sw s7, 28(%%0)\\n\\t\"\n"
+                "        \"sw s8, 32(%%0)\\n\\t\"\n"
+                "        \"sw s9, 36(%%0)\\n\\t\"\n"
+                "        \"sw s10, 40(%%0)\\n\\t\"\n"
+                "        \"sw s11, 44(%%0)\\n\\t\"\n"
+                "        : : \"r\"(_zer_ctx) : \"memory\");\n"
                 "#elif defined(__riscv)\n"
                 "    __asm__ __volatile__ (\n"
                 "        \"sd s0, 0(%%0)\\n\\t\"\n"
@@ -12512,6 +12632,21 @@ static void emit_rewritten_node_impl(Emitter *e, Node *node, IRFunc *func) {
                 "    __asm__ __volatile__ (\n"
                 "        \"ldm %%0, {r4-r11}\\n\\t\"\n"
                 "        : : \"r\"(_zer_ctx) : \"r4\", \"r5\", \"r6\", \"r7\", \"r8\", \"r9\", \"r10\", \"r11\", \"memory\");\n"
+                "#elif defined(__riscv) && __riscv_xlen == 32\n"
+                "    __asm__ __volatile__ (\n"
+                "        \"lw s0, 0(%%0)\\n\\t\"\n"
+                "        \"lw s1, 4(%%0)\\n\\t\"\n"
+                "        \"lw s2, 8(%%0)\\n\\t\"\n"
+                "        \"lw s3, 12(%%0)\\n\\t\"\n"
+                "        \"lw s4, 16(%%0)\\n\\t\"\n"
+                "        \"lw s5, 20(%%0)\\n\\t\"\n"
+                "        \"lw s6, 24(%%0)\\n\\t\"\n"
+                "        \"lw s7, 28(%%0)\\n\\t\"\n"
+                "        \"lw s8, 32(%%0)\\n\\t\"\n"
+                "        \"lw s9, 36(%%0)\\n\\t\"\n"
+                "        \"lw s10, 40(%%0)\\n\\t\"\n"
+                "        \"lw s11, 44(%%0)\\n\\t\"\n"
+                "        : : \"r\"(_zer_ctx) : \"s0\", \"s1\", \"s2\", \"s3\", \"s4\", \"s5\", \"s6\", \"s7\", \"s8\", \"s9\", \"s10\", \"s11\", \"memory\");\n"
                 "#elif defined(__riscv)\n"
                 "    __asm__ __volatile__ (\n"
                 "        \"ld s0, 0(%%0)\\n\\t\"\n"
@@ -13334,327 +13469,6 @@ static void emit_rewritten_node_impl(Emitter *e, Node *node, IRFunc *func) {
     }
 }
 
-/* Axis B5 (2026-06-21): find the shared-struct root touched by a defer-body
- * expression so the deferred access can be lock-wrapped. Defer bodies are
- * emitted as RAW AST at the IR_DEFER_FIRE site (not lowered through
- * emit_shared_lock_if_needed), so a `defer g.count = 0;` on a shared `g` was
- * emitted with NO mutex — an unlocked shared write that races other threads.
- * Mirrors ir_lower.c find_shared_root_expr; returns ONLY a genuinely-shared
- * root (so emit_shared_lock_mode never emits a lock on a struct that has no
- * _zer_mtx field, which would be a compile error in the emitted C). The shared
- * mutex is recursive (BUG-473), so wrapping here is safe even if a lock is
- * already held. */
-static Node *emit_defer_shared_root(Emitter *e, Node *expr) {
-    if (!expr) return NULL;
-    if (expr->kind == NODE_FIELD) {
-        /* AUDIT-2026-06-28: at each FIELD step, check the OBJECT's type.
-         * Defer-body shared access like `defer w.sp.v = X;` where `w.sp`
-         * is `*shared S` was silently missed — the walker descended past
-         * `w.sp` to `w` (non-shared) and returned NULL. No lock was
-         * emitted around the deferred access = silent race at defer fire.
-         * Companion to find_shared_root_expr in ir_lower.c. */
-        Node *cur = expr;
-        while (cur) {
-            Node *next;
-            if (cur->kind == NODE_FIELD) next = cur->field.object;
-            else if (cur->kind == NODE_INDEX) next = cur->index_expr.object;
-            else if (cur->kind == NODE_UNARY && cur->unary.op == TOK_STAR) next = cur->unary.operand;
-            else break;
-            Type *nt = checker_get_type(e->checker, next);
-            if (nt) {
-                Type *eff = type_unwrap_distinct(nt);
-                if (eff->kind == TYPE_STRUCT &&
-                    (eff->struct_type.is_shared || eff->struct_type.is_shared_rw))
-                    return next;
-                if (eff->kind == TYPE_POINTER) {
-                    Type *inner = type_unwrap_distinct(eff->pointer.inner);
-                    if (inner && inner->kind == TYPE_STRUCT &&
-                        (inner->struct_type.is_shared || inner->struct_type.is_shared_rw))
-                        return next;
-                }
-            }
-            cur = next;
-        }
-    }
-    /* Recurse via if/else chains (NOT a switch) — mirrors ir_lower.c
-     * find_shared_root_expr and avoids the walker-default audit (no default:
-     * clause to silently swallow new node kinds). */
-    Node *found = NULL;
-    if (expr->kind == NODE_BINARY) {
-        found = emit_defer_shared_root(e, expr->binary.left);
-        if (!found) found = emit_defer_shared_root(e, expr->binary.right);
-    } else if (expr->kind == NODE_ASSIGN) {
-        found = emit_defer_shared_root(e, expr->assign.target);
-        if (!found) found = emit_defer_shared_root(e, expr->assign.value);
-    } else if (expr->kind == NODE_CALL) {
-        for (int i = 0; i < expr->call.arg_count && !found; i++)
-            found = emit_defer_shared_root(e, expr->call.args[i]);
-    } else if (expr->kind == NODE_UNARY) {
-        found = emit_defer_shared_root(e, expr->unary.operand);
-    } else if (expr->kind == NODE_INDEX) {
-        found = emit_defer_shared_root(e, expr->index_expr.object);
-        if (!found) found = emit_defer_shared_root(e, expr->index_expr.index);
-    } else if (expr->kind == NODE_TYPECAST) {
-        found = emit_defer_shared_root(e, expr->typecast.expr);
-    } else if (expr->kind == NODE_INTRINSIC) {
-        /* §E #28 form-coverage: a defer body reading a shared struct through an
-         * intrinsic (`@truncate(u32, g.v)`) must still emit the mutex lock at
-         * defer-fire — the walker previously returned NULL on NODE_INTRINSIC, so
-         * the deferred access was emitted UNLOCKED = silent race. Condvar/barrier/
-         * once intrinsics handle their own lock — don't double-wrap. */
-        const char *nm = expr->intrinsic.name;
-        size_t nlen = expr->intrinsic.name_len;
-        bool intrinsic_handles_own_lock =
-            (nlen >= 5 && memcmp(nm, "cond_", 5) == 0) ||
-            (nlen >= 8 && memcmp(nm, "barrier_", 8) == 0) ||
-            (nlen == 4 && memcmp(nm, "once", 4) == 0);
-        if (!intrinsic_handles_own_lock) {
-            for (int i = 0; i < expr->intrinsic.arg_count && !found; i++)
-                found = emit_defer_shared_root(e, expr->intrinsic.args[i]);
-        }
-    } else if (expr->kind == NODE_ORELSE) {
-        /* §E #28: `defer { x = a() orelse g.v; }`. */
-        found = emit_defer_shared_root(e, expr->orelse.expr);
-        if (!found) found = emit_defer_shared_root(e, expr->orelse.fallback);
-    } else if (expr->kind == NODE_SLICE) {
-        /* §E #28: `defer { s = g.buf[0..n]; }`. */
-        found = emit_defer_shared_root(e, expr->slice.object);
-        if (!found) found = emit_defer_shared_root(e, expr->slice.start);
-        if (!found) found = emit_defer_shared_root(e, expr->slice.end);
-    } else if (expr->kind == NODE_STRUCT_INIT) {
-        /* §E #28: `defer { P p = { .x = g.v }; }`. */
-        for (int i = 0; i < expr->struct_init.field_count && !found; i++)
-            found = emit_defer_shared_root(e, expr->struct_init.fields[i].value);
-    }
-    return found;
-}
-
-/* Emit a single statement from a defer body. Defer bodies are stored as raw
- * AST (NODE_BLOCK or single stmt) — NOT lowered to IR — so the IR-path defer
- * emitter needs a way to translate stmt-level AST into C. Without this
- * helper, statement kinds (NODE_IF / NODE_FOR / NODE_WHILE / nested
- * NODE_BLOCK) would silently hit emit_rewritten_node's default and
- * miscompile to "/ * unhandled node N * /0", dropping the entire statement.
- *
- * Control-flow statements banned in defer per CLAUDE.md
- * (return/break/continue/goto) are still rejected at checker level — this
- * emitter accepts them defensively, but check_stmt will have errored
- * before lowering reached us. */
-static void emit_defer_stmt(Emitter *e, Node *s, IRFunc *func) {
-    if (!s) return;
-    switch (s->kind) {
-    case NODE_BLOCK: {
-        emit_indent(e);
-        emit(e, "{\n");
-        e->indent++;
-        for (int si = 0; si < s->block.stmt_count; si++) {
-            emit_defer_stmt(e, s->block.stmts[si], func);
-        }
-        e->indent--;
-        emit_indent(e);
-        emit(e, "}\n");
-        return;
-    }
-    case NODE_EXPR_STMT:
-        if (s->expr_stmt.expr) {
-            /* §C #16: defer bodies are raw AST emitted here and never reached the
-             * IR auto-guard pre-pass, so an unprovable fixed-array index in a defer
-             * (`defer arr[i]=x`) wrote raw (silent OOB). Emit guards in TRAP mode
-             * (early-return would re-fire the defer stack). Mirrors the IR gate. */
-            e->guard_traps = true;
-            emit_auto_guards(e, s->expr_stmt.expr);
-            e->guard_traps = false;
-            /* Axis B5: lock-wrap a deferred shared-struct access (the IR-path
-             * lock-emission doesn't reach raw defer bodies). Write lock if the
-             * expression is an assignment, else read lock. Recursive mutex
-             * (BUG-473) makes this safe even if a lock is already held. */
-            Node *sroot = emit_defer_shared_root(e, s->expr_stmt.expr);
-            bool is_w = (s->expr_stmt.expr->kind == NODE_ASSIGN);
-            if (sroot) emit_shared_lock_mode(e, sroot, is_w);
-            emit_indent(e);
-            emit_rewritten_node(e, s->expr_stmt.expr, func);
-            emit(e, ";\n");
-            if (sroot) emit_shared_unlock(e, sroot);
-        }
-        return;
-    case NODE_RETURN:
-        if (s->ret.expr) {
-            e->guard_traps = true;
-            emit_auto_guards(e, s->ret.expr);
-            e->guard_traps = false;
-        }
-        emit_indent(e);
-        emit(e, "return");
-        if (s->ret.expr) {
-            emit(e, " ");
-            emit_rewritten_node(e, s->ret.expr, func);
-        }
-        emit(e, ";\n");
-        return;
-    case NODE_ASM:
-        emit_indent(e);
-        if (s->asm_stmt.is_structured) {
-            emit_structured_asm(e, s, func);
-        } else {
-            emit_inline_asm(e, s);
-        }
-        return;
-    case NODE_IF:
-        if (s->if_stmt.cond) {
-            e->guard_traps = true;
-            emit_auto_guards(e, s->if_stmt.cond);
-            e->guard_traps = false;
-        }
-        emit_indent(e);
-        emit(e, "if (");
-        if (s->if_stmt.cond) emit_rewritten_node(e, s->if_stmt.cond, func);
-        emit(e, ") ");
-        if (s->if_stmt.then_body) {
-            if (s->if_stmt.then_body->kind == NODE_BLOCK) {
-                emit(e, "{\n");
-                e->indent++;
-                for (int si = 0; si < s->if_stmt.then_body->block.stmt_count; si++) {
-                    emit_defer_stmt(e, s->if_stmt.then_body->block.stmts[si], func);
-                }
-                e->indent--;
-                emit_indent(e);
-                emit(e, "}");
-            } else {
-                emit(e, "{ ");
-                emit_defer_stmt(e, s->if_stmt.then_body, func);
-                emit_indent(e);
-                emit(e, "}");
-            }
-        } else {
-            emit(e, "{}");
-        }
-        if (s->if_stmt.else_body) {
-            emit(e, " else ");
-            if (s->if_stmt.else_body->kind == NODE_BLOCK) {
-                emit(e, "{\n");
-                e->indent++;
-                for (int si = 0; si < s->if_stmt.else_body->block.stmt_count; si++) {
-                    emit_defer_stmt(e, s->if_stmt.else_body->block.stmts[si], func);
-                }
-                e->indent--;
-                emit_indent(e);
-                emit(e, "}\n");
-            } else if (s->if_stmt.else_body->kind == NODE_IF) {
-                /* else-if chain — recurse directly without extra block */
-                emit_defer_stmt(e, s->if_stmt.else_body, func);
-            } else {
-                emit(e, "{ ");
-                emit_defer_stmt(e, s->if_stmt.else_body, func);
-                emit(e, "}\n");
-            }
-        } else {
-            emit(e, "\n");
-        }
-        return;
-    case NODE_WHILE:
-        emit_indent(e);
-        emit(e, "while (");
-        if (s->while_stmt.cond) emit_rewritten_node(e, s->while_stmt.cond, func);
-        emit(e, ") {\n");
-        e->indent++;
-        if (s->while_stmt.body && s->while_stmt.body->kind == NODE_BLOCK) {
-            for (int si = 0; si < s->while_stmt.body->block.stmt_count; si++) {
-                emit_defer_stmt(e, s->while_stmt.body->block.stmts[si], func);
-            }
-        } else if (s->while_stmt.body) {
-            emit_defer_stmt(e, s->while_stmt.body, func);
-        }
-        e->indent--;
-        emit_indent(e);
-        emit(e, "}\n");
-        return;
-    case NODE_FOR:
-        /* Best-effort: emit C `for` directly. NODE_FOR's init can be a
-         * NODE_VAR_DECL or an expression; step is an expression. */
-        emit_indent(e);
-        emit(e, "for (");
-        if (s->for_stmt.init) {
-            if (s->for_stmt.init->kind == NODE_VAR_DECL) {
-                Type *t = checker_get_type(e->checker, s->for_stmt.init);
-                if (t) emit_type(e, t);
-                emit(e, " %.*s",
-                     (int)s->for_stmt.init->var_decl.name_len,
-                     s->for_stmt.init->var_decl.name);
-                if (s->for_stmt.init->var_decl.init) {
-                    emit(e, " = ");
-                    emit_rewritten_node(e, s->for_stmt.init->var_decl.init, func);
-                }
-            } else {
-                emit_rewritten_node(e, s->for_stmt.init, func);
-            }
-        }
-        emit(e, "; ");
-        if (s->for_stmt.cond) emit_rewritten_node(e, s->for_stmt.cond, func);
-        emit(e, "; ");
-        if (s->for_stmt.step) emit_rewritten_node(e, s->for_stmt.step, func);
-        emit(e, ") {\n");
-        e->indent++;
-        if (s->for_stmt.body && s->for_stmt.body->kind == NODE_BLOCK) {
-            for (int si = 0; si < s->for_stmt.body->block.stmt_count; si++) {
-                emit_defer_stmt(e, s->for_stmt.body->block.stmts[si], func);
-            }
-        } else if (s->for_stmt.body) {
-            emit_defer_stmt(e, s->for_stmt.body, func);
-        }
-        e->indent--;
-        emit_indent(e);
-        emit(e, "}\n");
-        return;
-    case NODE_VAR_DECL: {
-        /* §E #28 form-coverage: lock-wrap deferred shared-struct reads in a
-         * var-decl init too (not only NODE_EXPR_STMT). `defer { u32 z = g.v; }`
-         * (or the intrinsic-wrapped form) must emit a rdlock, else the deferred
-         * read at fire-time races. Read lock; recursive mutex is safe if a lock
-         * is already held (BUG-473). */
-        Node *sroot = s->var_decl.init ? emit_defer_shared_root(e, s->var_decl.init) : NULL;
-        if (sroot) emit_shared_lock_mode(e, sroot, false);
-        emit_indent(e);
-        Type *t = checker_get_type(e->checker, s);
-        if (t) emit_type(e, t);
-        emit(e, " %.*s", (int)s->var_decl.name_len, s->var_decl.name);
-        if (s->var_decl.init) {
-            emit(e, " = ");
-            emit_rewritten_node(e, s->var_decl.init, func);
-        }
-        emit(e, ";\n");
-        if (sroot) emit_shared_unlock(e, sroot);
-        return;
-    }
-    case NODE_BREAK:
-    case NODE_CONTINUE:
-        /* BUG-947: reachable only since the checker stopped banning a break or
-         * continue whose TARGET LOOP is nested inside the defer body. The checker's
-         * condition is exactly this emitter's precondition: it permits the jump only
-         * when a loop was entered after the body began, so a `break;` emitted here
-         * always has an enclosing loop emitted by THIS function, in THIS body.
-         *
-         * Safe against C's binding rule for the same reason: emit_defer_stmt emits
-         * only `for` and `while` — it has no switch arm at all — so the nearest
-         * enclosing C construct is that loop and nothing else. (A ZER `switch` in a
-         * defer body still hits the loud default below; that is the pre-existing
-         * gap refactor L removes, not a regression from this change.) */
-        emit_indent(e);
-        emit(e, s->kind == NODE_BREAK ? "break;\n" : "continue;\n");
-        return;
-    default:
-        /* AUDIT-LOUD: silently miscompiling statement kinds in defer
-         * is the original bug class this helper closed. Fail loudly. */
-        fprintf(stderr, "compiler bug: emit_defer_stmt has no handler for "
-                "node kind %d at line %d\n",
-                s->kind, s->loc.line);
-        emit_indent(e);
-        emit(e, "_zer_trap(\"compiler bug: unsupported stmt kind in defer\", "
-             "__FILE__, __LINE__);\n");
-        return;
-    }
-}
-
-/* Emit one IR instruction as C code */
 static void emit_ir_inst(Emitter *e, IRInst *inst, IRFunc *func) {
     switch (inst->op) {
 
@@ -13867,13 +13681,9 @@ static void emit_ir_inst(Emitter *e, IRInst *inst, IRFunc *func) {
                         emit(e, "(");
                         emit_type(e, pt);
                         emit(e, "){ ");
-                        /* Detect null literal: arg type is opaque
-                         * pointer (TYPE_POINTER to void/opaque) or the
-                         * temp was emitted as `void*`. ir_lower stores
-                         * NULL as a kind=4 literal that the emitter
-                         * surfaces as `void*` or `0` — check al->type
-                         * kind to disambiguate. */
-                        if (at && at->kind == TYPE_POINTER) {
+                        /* BUG-1682: the null literal, not any pointer — a
+                         * `*opaque` is a pointer that reaches this wrap. */
+                        if (ir_type_is_null_placeholder(at)) {
                             /* Null pointer literal stored in temp →
                              * emit zero-value optional. */
                             emit(e, ".has_value = 0 }");
@@ -14089,9 +13899,7 @@ static void emit_ir_inst(Emitter *e, IRInst *inst, IRFunc *func) {
                 /* Detect null literal source — lower_expr(NODE_NULL_LIT) creates
                  * a local of type *void as placeholder. Wrapping that into ?T
                  * must emit has_value=0, not 1. */
-                bool is_null_src = src_eff && src_eff->kind == TYPE_POINTER &&
-                                   src_eff->pointer.inner &&
-                                   type_unwrap_distinct(src_eff->pointer.inner)->kind == TYPE_VOID;
+                bool is_null_src = ir_type_is_null_placeholder(src_eff);
                 if (is_void_opt(ret_eff)) {
                     if (is_null_src) {
                         emit(e, "return (_zer_opt_void){ 0 };\n");
@@ -14639,7 +14447,7 @@ static void emit_ir_inst(Emitter *e, IRInst *inst, IRFunc *func) {
          * replay dropped a sibling fall-through fire after a goto-path fire
          * popped the stack. The defer_stack push/pop bookkeeping (below) stays
          * for ir_validate balance but is no longer READ for body emission.
-         * emit_defer_stmt handles NODE_BLOCK + every legit defer-body kind. */
+         * emit_defer_body emits each from its IR template (BUG-1690). */
         for (int di = inst->defer_fire_body_count - 1; di >= 0; di--) {
             Node *db = inst->defer_fire_bodies[di];
             if (!db) continue;
@@ -15235,6 +15043,14 @@ static void emit_ir_inst(Emitter *e, IRInst *inst, IRFunc *func) {
                                dst_eff && dst_eff->kind != TYPE_OPTIONAL &&
                                !is_null_sentinel(src_eff->optional.inner) &&
                                src_eff->optional.inner->kind != TYPE_VOID);
+            /* BUG-1683: unwrapping ONE level of a nested optional (`??T`, the
+             * type of `Ring(?T, N).pop()`) into a `?T` — both sides are
+             * optionals, so the test above does not see an unwrap. */
+            if (src_eff && type_dispatch_kind(src_eff) == TYPE_OPTIONAL && dst_eff &&
+                type_dispatch_kind(dst_eff) == TYPE_OPTIONAL &&
+                type_dispatch_kind(src_eff->optional.inner) == TYPE_OPTIONAL &&
+                type_equals(type_unwrap_distinct(src_eff->optional.inner), dst_eff))
+                need_unwrap = true;
             bool need_slice = (dst_eff && dst_eff->kind == TYPE_SLICE &&
                               src_eff && src_eff->kind == TYPE_ARRAY);
             /* Mutable capture: dst is *T, src is ?T (struct optional).
@@ -15307,9 +15123,7 @@ static void emit_ir_inst(Emitter *e, IRInst *inst, IRFunc *func) {
             /* Detect null literal source — lower_expr(NODE_NULL_LIT) creates
              * a local of type *void as placeholder. Wrapping that into ?T
              * must emit has_value=0, not 1. */
-            bool is_null_src = src_eff && src_eff->kind == TYPE_POINTER &&
-                               src_eff->pointer.inner &&
-                               type_unwrap_distinct(src_eff->pointer.inner)->kind == TYPE_VOID;
+            bool is_null_src = ir_type_is_null_placeholder(src_eff);
 
             if (need_ns_addr_capture) {                 /* BUG-1340 */
                 emit(e, "&%s%.*s;\n", ir_local_pfx(func, src), (int)src->name_len, src->name);
@@ -16088,14 +15902,14 @@ static void emit_ir_inst_guarded(Emitter *e, IRInst *ins, IRFunc *func,
     emit_ir_inst(e, ins, func);
 }
 
-/* BUG-1298: the template ir_lower built for this defer body at its registration. */
+/* BUG-1298: the template ir_lower built for this defer body at its registration
+ * (count 0: the body lowered to nothing). NULL: no registration of this body. */
 static IRDeferTpl *ir_defer_tpl_for_body(IRFunc *func, Node *db) {
     for (int bi = 0; bi < func->block_count; bi++) {
         IRBlock *bb = &func->blocks[bi];
         for (int ii = 0; ii < bb->inst_count; ii++) {
             IRInst *in = &bb->insts[ii];
-            if (in->op == IR_DEFER_PUSH && in->defer_body == db &&
-                in->defer_tpl && in->defer_tpl->count > 0)
+            if (in->op == IR_DEFER_PUSH && in->defer_body == db && in->defer_tpl)
                 return in->defer_tpl;
         }
     }
@@ -16114,26 +15928,15 @@ static IRDeferTpl *ir_defer_tpl_for_body(IRFunc *func, Node *db) {
  * lock, and `switch` / `do-while` / `@critical` became `compiler bug: ... no
  * handler` plus a `_zer_trap` in place of valid code.
  *
- * A body with no template (none was lowered) keeps the AST path. */
+ * Refactor L, stage 3 (BUG-1690): that raw-AST emitter is GONE. Every `defer`
+ * registers a template at lowering (NODE_DEFER), so a body reaching a fire with
+ * no registration is a compiler bug — fail loudly rather than run a second,
+ * partial statement emitter. Measured before deleting it: zero corpus programs
+ * (tests, rust/zig translations, lib, examples) reached the raw path. */
 static void emit_defer_body(Emitter *e, IRFunc *func, Node *db) {
     IRDeferTpl *t = func ? ir_defer_tpl_for_body(func, db) : NULL;
-    if (!t) {
-        if (db->kind == NODE_BLOCK) {
-            /* F4 (2026-08-02): brace-scope the block-form body — it is emitted at
-             * every exit path, so a declared local would otherwise be redefined. */
-            emit_indent(e);
-            emit(e, "{\n");
-            e->indent++;
-            for (int si = 0; si < db->block.stmt_count; si++)
-                emit_defer_stmt(e, db->block.stmts[si], func);
-            e->indent--;
-            emit_indent(e);
-            emit(e, "}\n");
-        } else {
-            emit_defer_stmt(e, db, func);
-        }
-        return;
-    }
+    if (!t) { emit_unreachable(e, "a defer body with no IR template", db); return; }
+    if (t->count == 0) return;   /* the body lowered to nothing: nothing runs */
     /* Labels beyond any function block id, unique per emitted copy: a body is
      * emitted once per fire site, and C labels are function-scoped. */
     int base = (1 << 24) + e->defer_label_seq;

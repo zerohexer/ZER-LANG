@@ -1,0 +1,11 @@
+// expect-error: cannot write through const pointer
+// BUG-1691: the union-switch spelling — a `|*x|` arm of a switch on the union
+// a `const *U` points at.
+union U { u32 a; u8 b; }
+void t(const *U cpu) {
+    switch (*cpu) {
+        .a => |*x| { *x = 1; }
+        .b => |*x| { }
+    }
+}
+i32 main() { return 0; }

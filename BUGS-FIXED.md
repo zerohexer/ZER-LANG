@@ -5,6 +5,176 @@ Each entry: what broke, root cause, fix, and test that prevents regression.
 
 ---
 
+## Session 2026-12-02 — BUG-1679..1692: the place query for `&`, value flow by type × site (a new grid), a nested optional, riscv32, four limitations closed
+
+**Branches.** One branch was ahead of main, `zerohexer-automated/clever-babbage-q525bz`
+(BUG-1670..1678, 3 commits: `race_free.v`, the access matrix, path keys); it forked at
+main's head and was a fast-forward. `make check` on it was green (exit 0, all 14 verdict
+lines, every grid) before anything else was touched. Every other branch (`serene-shannon`,
+`eloquent-bell`, `vst-window-rules-compile`, the `claude/loving-bohr-*` and `review/*`
+lines) is in main already — their newest BUG numbers are recorded below BUG-1609.
+
+**Method.** Own probes against a baseline build of the adopted tree, A/B on every fix;
+then a new runtime grid (value TYPE × flow SITE) after BUG-1682 and BUG-1683 turned out
+to be one class; then clang as a cross-compiler (no cross-GCC on this machine).
+
+**Places and addresses**
+- **BUG-1679 — `&` of a value.** The address-of sink had its own deny-list: a CALL result
+  only (BUG-1254). Every other non-place operand reached GCC ("lvalue required as unary
+  '&' operand"): `&(x + 1)`, `&(u32)x`, `&(&x)`, `&a[0..2]`, `&5`, `&true`, a bit-slice
+  `&x[7..4]`, an enum variant `&E.a` — and `&"text"` COMPILED: it was emitted as the
+  address of a C compound literal `&((_zer_slice_u8){"text", 4})`, AUTOMATIC storage, so
+  `*const [*]u8 f() { return &"hello"; }` handed the caller a dangling slice header
+  (measured: `.len` read back wrong after one unrelated call). The assignment sink already
+  had the ONE place query, `expr_is_assignable_place` (BUG-1525, an exhaustive allow-list);
+  it is now `expr_is_place_r(…, for_addr)` and the `&` sink asks it too (a bit-slice is a
+  place to assign, not to address). Same commit: `E.a = E.b` reached GCC — a FIELD on an
+  ENUM is a variant constant, not storage, in both polarities. Corpus cost of the new
+  rejection, measured by compiling every corpus file: zero. Tests: `addr_of_{string_literal_
+  returned,rvalue_forms,bit_slice}_bug1679`, `assign_to_enum_variant_bug1679`, positive
+  `addr_of_places_ok_bug1679`.
+- **BUG-1691 — a pointer INTO a place lost the qualifiers of the storage it reached.**
+  Three sinks hand out a pointer into a place: `&`, the `|*v|` capture of an if-unwrap,
+  and the `|*x|` arm of a switch (optional and union). `&` followed a field / element step
+  through a const or volatile pointer or slice (BUG-1541) but not an explicit
+  DEREFERENCE: `&(*cp)` and `&(*cpp).f` from a `const *T` were writable, `&(*vp)` from a
+  `volatile *T` plain. The two capture sites each had a ROOT-ONLY copy of the walk ("is
+  the root variable `const`?"), so `if (cpo.o) |*v| { *v = 9; }` through a `const *O`,
+  the same in an optional switch, and a union switch on `*cpu` handed out writable
+  pointers, and volatile reached no capture at all. Every one compiled; with the const
+  object in `.rodata` each built program faulted writing it (on bare metal: a silent
+  write to flash or to a const object). ONE query now, `place_storage_qualifiers`: a step
+  through a pointer / slice / `*` takes THAT reference's qualifiers and ends the walk,
+  otherwise the root binding's. Tests: seven negatives `*_bug1691` (each accepted by the
+  pre-fix compiler), positive `capture_and_addr_qualifiers_ok_bug1691`.
+- **BUG-1692 — `@cstr` into a const destination.** The shared intrinsic const-write check
+  (`check_intrinsic_writes_const`, BUG-877, driven by `intrinsic_arg_access`) was not
+  called by `@cstr`, which kept its own two tests from BUG-238 / BUG-241 — a const NAME
+  and a const POINTER (by raw kind). A `const [*]u8` slice passed both: `@cstr(cs, "XY")`
+  wrote over a string literal. And the shared check found a const ARRAY only as a bare
+  name; an array field reached through a `const *B` passed (`@cstr(cb.buf, …)`,
+  `@cpu_fxsave(&cb.buf[0])` was already caught through the `&`). `@cstr` now asks the
+  shared check, and an array argument asks `place_storage_qualifiers`. Tests:
+  `cstr_into_const_slice_bug1692`, `cstr_into_array_of_const_ptr_bug1692`.
+- **BUG-1680 — `&arr` as an operand.** `&arr` has the type `*T[N]`; a DECLARATION of that
+  type is refused, but the IR keeps the value in a temporary whenever it is an operand,
+  and `emit_type_and_name` spelled it `uint32_t[4]* _zer_t0` — `(*opaque)&arr` and
+  `&a == &b` failed in GCC. The declarator is now `uint32_t (*_zer_t0)[4]` (stars inside,
+  every dimension, distinct-unwrapped). Test: `addr_of_array_operand_bug1680`.
+- **BUG-1681 — `@ptrtoint` of a `*opaque`.** `*opaque` is the C struct `_zer_opaque {ptr,
+  type_id}`; `@ptrtoint(o)` emitted `(uintptr_t)(o)` ("aggregate value used where an
+  integer was expected") in BOTH emitter paths. It now takes `.ptr` (`nn_null_member`, the
+  query the null tests already use). Test: `ptrtoint_opaque_bug1681`.
+
+**Value flow — one class, one grid**
+- **BUG-1682 — a `*opaque` handed to a `?*opaque` parameter arrived as NULL.** Silent. The
+  IR call-site wrap into a struct-form optional decided "this argument is the null literal"
+  by "its temp is a POINTER"; the null literal's temp is the placeholder `*void`, and the
+  one real pointer that reaches a struct-form optional is `*opaque` (`?*opaque` is
+  `{_zer_opaque value; has_value}`). `isnull(o)` returned true for every non-null `o`. The
+  return wrap and the copy wrap asked the right question (`*void`); now all three call ONE
+  query, `ir_type_is_null_placeholder`. Test: `opaque_to_opt_opaque_call_arg_bug1682`.
+- **BUG-1683 — `Ring(?T, N).pop()`.** pop returns `??T`, a type refused when written but
+  produced here. `emit_type`'s exhaustive switch had put TYPE_OPTIONAL on the uN arm (G1),
+  which read `intn.bits` out of an optional: `_zer_opt_u128`, and every pop of a Ring of
+  optionals failed in GCC (BUG-670 had fixed push and noted pop as "a separate documented
+  issue" — the entry was never written). The nested optional now has a C name of its own,
+  registered by the exotic-slice registry's type walk (`XSlice.is_opt2`, emitted
+  `typedef struct { <?T> value; uint8_t has_value; } _zer_xopt2_<suffix>;` once its
+  dependencies are), and the IR copy that unwraps one level (`orelse`) takes `.value` when
+  the destination is the inner optional. The other no-op kinds of that arm now say why
+  they cannot reach it. Test: `ring_optional_elem_pop_bug1683`.
+- **BUG-1686 — `Ring(*T, N).pop()`, `Ring(funcptr, N).pop()`.** The element's optional is a
+  NULL SENTINEL (the pointer itself) and pop's body wrote `.value` / `.has_value` into it;
+  GCC refused. A null-sentinel element now pops into a pointer that stays NULL when empty
+  (the declarator through `emit_type_and_name`, which a funcptr needs). Test:
+  `ring_pointer_elem_pop_bug1686`.
+- **The gate: `tests/test_flow_matrix.c`** (new, in `make check`). 23 value types (scalars,
+  `uN`, floats, u64 above 2^63, INT64_MIN, enum, struct, distinct, `*T`, `?*T`, `*opaque`,
+  `?*opaque`, `?T`, `?struct`, slices, `const` slices, funcptrs, `?funcptr`) × 21 flow
+  sites (var-init, assign, call arg, return, struct-literal field, field assign, global,
+  array element, array-of-struct field, the four `T -> ?T` wraps, orelse, Ring(T) and
+  Ring(?T) push/pop, funcptr arg, spawn arg, store through `*T`, read in a defer, `|*p|`
+  capture) = 412 cells, each asserted at RUN TIME (the value must arrive intact). Against
+  the pre-fix compiler: 54 cells red.
+
+**Types**
+- **BUG-1687 — `?[*]T[N]`.** The parser's rule is "`?T[N]` is an array of optionals", with a
+  swap for `T[N]` and `*T[N]` but not for a slice: `?[*]u8[2] a;` was ONE optional slice
+  of `u8[2]` arrays, and `a[1] = s` failed with "cannot index". The slice case swaps like
+  the pointer case. (`[*]u8[2]` without the `?` is still a slice of arrays —
+  `docs/limitations.md` records the asymmetry.) Test: `opt_slice_array_type_bug1687`.
+
+**Compile time**
+- **BUG-1685 — `@truncate` / `@saturate` in a comptime body** were "could not be evaluated
+  at compile time" (the C-style cast folded). The interpreter folds both: `@truncate` is
+  the cast's wrap; `@saturate` clamps to [min(T), max(T)] reading the source in ITS
+  signedness (a u64 above INT64_MAX is negative in the host int64 and must clamp to max),
+  and the result carries T's width into later arithmetic (`ct_expr_bits`). Differential
+  check before shipping: 620 comptime-vs-runtime cells over every source/target signedness
+  and width pair, all equal. Test: `comptime_narrowing_intrinsics_bug1685` (56 functions,
+  every cell computed both ways).
+
+**Escape precision — a relaxation**
+- **BUG-1688 — a callee that returns only literals.** `classify_return_root` stopped at
+  anything but a name, so `return "x";` made the return summary INCOMPLETE and every call
+  of the function was treated as possibly returning its argument: `const [*]u8 pick(const
+  [*]u8 unused) { return "x"; }` called with a local buffer was refused at `return
+  pick(b)`. A string literal's bytes are static storage and its slice header is returned by
+  value; a scalar literal is no reference at all — both are now STATIC, like `null`
+  (`&"x"` is no longer a value, BUG-1679, so no literal can carry a stack address).
+  Two sinks re-inlined HALF of the call-result policy (`call_has_local_derived_arg`
+  without `call_result_static_given_args`): the struct-literal field (Case D of
+  `struct_init_has_local_derived`) and the nested-call arm of `arg_is_local_derived`. Both
+  now ask the one policy, as CLAUDE.md requires. Tests: positive
+  `literal_return_summary_static_ok_bug1688` (return, struct-literal-to-global, field
+  store), negative twins `literal_or_param_{return,struct_literal}_escape_bug1688` (a
+  literal on one path, the parameter on another — still refused).
+
+**Defer — a relaxation**
+- **BUG-1689 — `orelse` with a value or block fallback inside a defer body** was banned
+  (F3, 2026-08-02) as an EMISSION impossibility: the raw-AST defer emitter had no orelse
+  arm. Since refactor L a defer body is lowered to IR at registration and each fire clones
+  that template, so the reason was gone. Before lifting: every safety verdict (UAF through
+  the join, double free, leak, maybe-freed, escape) was measured equal for the statement
+  in a defer and at the end of the function, and runtime results for a value fallback, a
+  block fallback, a fire per loop iteration with `continue`, an early return through
+  nested scopes, a `goto` loop in a labelled function (the template path), and a fallback
+  reading a local assigned after registration. `orelse return / break / continue`, and a
+  `break` / `continue` / `goto` / `return` inside a fallback block, stay refused by their
+  own rules. Tests: `orelse_value_in_defer_ok_bug1689` (replaces the negative
+  `orelse_value_in_defer`), `defer_orelse_value_runs_bug1689` (was the negative
+  `gapclosed_audit2026-05-24_defer_orelse_value`; it asserts the value at run time), negative
+  `orelse_value_in_defer_uaf_bug1689`.
+
+**Refactor L, stage 3 — the last raw-AST statement emitter deleted**
+- **BUG-1690 — `emit_defer_stmt` gone.** A defer body has been lowered to IR at its
+  registration since refactor L, and every fire in a label-free function splices that
+  template; `emit_defer_body` (fires in a labelled function, C-level early exits) used the
+  template too, but kept a raw-AST fallback "for a body with no template": `emit_defer_stmt`
+  (~200 lines, eleven node kinds, its own shared-struct lock finder
+  `emit_defer_shared_root`) — a second statement emitter, the class refactor L was started
+  to remove. Measured before deleting: instrumented, the fallback was reached by NO corpus
+  program (`tests/`, `rust_tests/`, `zig_tests/`, `lib/`, `examples/`) nor by empty bodies
+  in a labelled function. Every `defer` registers a template (count 0 = the body lowered
+  to nothing, which now emits nothing); a body with NO registration is an internal error
+  (`emit_unreachable`), not a silent second emitter. Two stale `walker_field_baseline.txt`
+  rows went with it. (This is also why BUG-1689 is sound to lift: no defer body can reach
+  an emitter without an orelse arm.)
+
+**Bare metal**
+- **BUG-1684 — `@cpu_save_context` / `@cpu_restore_context` on riscv32** emitted `sd` /
+  `ld` (RV64-only): the build failed on every 32-bit RISC-V target. RV32 now gets `sw` /
+  `lw` at a 4-byte stride (48 bytes, inside the 128-byte buffer minimum). It was invisible
+  because `tools/cross_target_sweep.sh` excused `dalpha4_context_switch` on EVERY target
+  and nobody had a riscv32 cross-GCC. The sweep now has six clang targets (riscv32,
+  riscv64, aarch64, Cortex-M4, ARMv7-A, i686; three stub libc headers in
+  `tools/xt_stubinc/`), a private scratch dir (two concurrent sweeps clobbered one
+  `/tmp/_zer_xt.c`), first-error classification of the freestanding hosted-only failures
+  (pthreads, `__int128` on 32-bit), and the `dalpha4` excuse only under a GCC. Result on
+  `tests/zer`: 0 unexpected failures on all six; against the pre-fix compiler riscv32 is
+  red.
+
 ## Session 2026-11-13 — BUG-1609..1643: branch `serene-shannon-0xnbk1` adopted, then a four-area audit (escape, allocation views, bounds / values, concurrency) and the ISR tick-counter relaxation
 
 **Branch.** The one branch ahead of main, `zerohexer-automated/serene-shannon-0xnbk1`

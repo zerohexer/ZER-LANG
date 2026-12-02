@@ -1,0 +1,8 @@
+// expect-error: @cstr writes through its buffer argument, which is const
+// BUG-1692: an ARRAY's const-ness lives on its storage. The shared check saw a
+// `const u8[N]` only as a bare name; an array FIELD reached through a
+// `const *B` passed.
+struct B { u8[8] buf; }
+const B GB;
+void t(const *B cb) { @cstr(cb.buf, "hi"); }
+i32 main() { t(&GB); return 0; }

@@ -1,0 +1,23 @@
+// BUG-1688: a callee whose every return is a LITERAL returns static storage —
+// its summary is "static", not "may return argument 0". Each sink below was
+// refused ("stack memory may escape") because a literal return left the
+// summary incomplete. The negative twin (a literal on one path, the parameter
+// on another) is tests/zer_fail/literal_or_param_return_escape_bug1688.zer.
+const [*]u8 pick(const [*]u8 unused) { return "literal"; }
+u32 code(*u32 unused) { return 7; }
+struct Rec { const [*]u8 n; }
+Rec g_rec;
+Rec g_rec2;
+const [*]u8 via_return() { u8[4] b; return pick(b); }
+void via_global() { u8[4] b; g_rec2 = { .n = pick(b) }; }
+void via_field() { u8[4] b; g_rec.n = pick(b); }
+i32 main() {
+    const [*]u8 s = via_return();
+    via_global();
+    via_field();
+    u32 loc = 1;
+    if (code(&loc) != 7) { return 1; }
+    if (s.len != 7 || s[0] != 108) { return 2; }
+    if (g_rec2.n.len != 7 || g_rec.n.len != 7) { return 3; }
+    return 0;
+}

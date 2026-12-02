@@ -1,0 +1,21 @@
+// BUG-1679 positive: every PLACE still has an address — a global, an element,
+// a field, a deref, a field through a pointer, an element through a slice.
+struct P { u32 x; u32[2] w; }
+u32 X = 5;
+u32[4] ar;
+P gp;
+u32 rd(*u32 p) { return *p; }
+i32 main() {
+    *u32 px = &X;
+    ar[2] = 7;
+    gp.w[1] = 9;
+    *P pp = &gp;
+    [*]u32 s = ar[0..4];
+    if (rd(&X) != 5) { return 1; }
+    if (rd(&ar[2]) != 7) { return 2; }
+    if (rd(&gp.w[1]) != 9) { return 3; }
+    if (rd(&(*px)) != 5) { return 4; }
+    if (rd(&pp.w[1]) != 9) { return 5; }
+    if (rd(&s[2]) != 7) { return 6; }
+    return 0;
+}

@@ -1,0 +1,16 @@
+// BUG-1680: `&arr` has the type `*T[N]` — refused as a DECLARED type, but the IR
+// holds it in a temporary whenever it is an operand, and the temp was declared
+// `uint32_t[4]* _zer_t0` (not C): GCC refused `(*opaque)&arr` and `&a == &b`.
+// The declarator is now `uint32_t (*_zer_t0)[4]`; a 2-D array too.
+u32[4] ar;
+u32[2][3] m;
+usize addr(*opaque p) { return @ptrtoint(p); }
+i32 main() {
+    usize a = addr((*opaque)&ar);
+    bool same = &ar == &ar;
+    usize c = addr((*opaque)&m);
+    if (!same) { return 1; }
+    if (a != @ptrtoint(&ar[0])) { return 2; }
+    if (c != @ptrtoint(&m[0][0])) { return 3; }
+    return 0;
+}

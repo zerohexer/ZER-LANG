@@ -1,0 +1,9 @@
+// expect-error: cannot assign to expression — not an lvalue
+// BUG-1679: `E.a` is a variant CONSTANT, not storage. The place query walked
+// the field to its root identifier `E` and called it a place, so `E.a = E.b`
+// reached GCC ("lvalue required as left operand of assignment"); `&E.a` too.
+enum E { a, b }
+i32 main() {
+    E.a = E.b;
+    return 0;
+}

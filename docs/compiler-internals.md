@@ -3849,7 +3849,7 @@ Some expressions lose semantics if `lower_expr` decomposes the operand into a te
 
 - **`&x` (TOK_AMP)**: `lower_expr` decomposes the operand first → temp holds VALUE of x → `&temp` is wrong address. Passthrough preserves lvalue. (BUG-551)
 - **NODE_ORELSE fallback**: value fallback needs explicit IR_ASSIGN to dest (BUG-539). Nested NODE_ORELSE needs recursive `lower_orelse_to_dest` (BUG-553).
-- **NODE_NULL_LIT → struct optional**: detect src is `*void` placeholder, emit `{0, 0}` not `{val, 1}` (BUG-538).
+- **NODE_NULL_LIT → struct optional**: detect src is `*void` placeholder, emit `{0, 0}` not `{val, 1}` (BUG-538). ONE query, `ir_type_is_null_placeholder`: the call-arg wrap once tested "any pointer", and `*opaque` (a pointer that reaches `?*opaque`, a struct) arrived as NULL (BUG-1682).
 
 When adding any new IR op or expression handler: if it takes a COMPILE-TIME position, ask "does this need the lvalue, or the value?" For lvalues (addr-of, writes), decomposition is wrong.
 
@@ -5457,6 +5457,11 @@ Enums emit as `#define` constants, not C enums:
   for an array element; `emit_type(elem)*` is wrong for both. **Adding a slice-naming site? Call
   `emit_slice_name`. Adding an element KIND? It is one arm in `xslice_suffix_append` (exhaustive,
   `-Werror=switch`) and one in `slice_elem_is_exotic`.**
+- **The same registry names `??T` (BUG-1683).** A nested optional is refused when WRITTEN but is
+  the type of `Ring(?T, N).pop()`. `collect_walk` registers it (`XSlice.is_opt2`) and the flush
+  emits `_zer_xopt2_<suffix of ?T>`; `emit_type`'s OPTIONAL-of-OPTIONAL arm names it. The IR copy
+  that unwraps ONE level (`orelse`) has both sides optional, so `need_unwrap` tests "dst equals
+  src's inner". A `Ring` of a null-sentinel element pops into a bare pointer (BUG-1686).
 - Temporaries: `_zer_tmp0`, `_zer_uw0` (unwrap), `_zer_or0` (orelse), `_zer_sat0` (saturate)
 - Pool helpers: `_zer_pool_alloc`, `_zer_pool_get`, `_zer_pool_free`
 - Ring helper: `_zer_ring_push`

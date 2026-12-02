@@ -85,36 +85,15 @@ behind the measurement record "LEGACY LEDGER RETIRED 2026-11-14".
 
 Each item was run on the build that carries BUG-1658..1661. None is accept-unsafe.
 
-1. **`orelse` with a value or block fallback inside a `defer` body is refused**
-   (over-rejection). `defer cleanup(maybe() orelse 0);` and `defer { u32 z = none() orelse
-   g; }` report *"cannot use 'orelse' with a value/block fallback inside a defer body"*.
-   The ban dates from when a defer body was emitted from raw AST by an emitter with no
-   orelse arm; the body is real IR now (refactor L, stage 2), so the reason is gone, but
-   lifting a ban is a RELAXATION and has not been done. Rewrite: compute the value before
-   the `defer`, or use `if (opt) |v| { … }` in the body.
-2. **`@truncate` / `@saturate` do not fold in a `comptime` function body** (over-rejection):
-   `comptime u32 TR() { u32 x = 300; return @truncate(u8, x); }` reports *"body could not be
-   evaluated at compile time"*. A C-style cast does fold (`u8 y = (u8)x;`) — use it.
-3. **A call whose callee returns only literals is treated as possibly returning its
-   argument** (over-rejection, precision of the return summary):
-   ```zer
-   const [*]u8 pick(const [*]u8 unused) { return "literal"; }
-   const [*]u8 via() { u8[4] b; return pick(b); }   // "stack memory may escape through function return"
-   ```
-   A literal return has no provenance, so the summary could classify it static
-   (`ret_param_mask` 0), as `return null` already is. Real precision work on
-   `call_result_static_given_args`, and a relaxation.
-4. **Two emitter refactors are unfinished (architectural debt, no known defect).**
-   *L, stage 3*: `emit_defer_stmt`, the last raw-AST statement emitter, still exists; a
-   defer body is lowered to IR at registration and every fire clones that template, but the
-   raw path is kept for the forms below. *M*: five bounds auto-guards are still spliced as
-   C by `emit_auto_guards` instead of being IR branches — the ones in a loop condition or
-   an `await` condition (re-evaluated, so a guard hoisted before the statement would be
-   checked once) and the ones whose early return needs a zero value of an optional or
-   struct type. The risk of both is the class they were started to remove: a safety rule
-   that must be implemented twice. Design and measurements:
-   `docs/limitations-closed.md`, "[ARCHIVED 2026-11-14] OPEN — BRANCH
-   `loving-davinci-ii7a90`", sections L and M.
+1. **One emitter refactor is unfinished (architectural debt, no known defect).**
+   [residual of: refactor L — stage 3 closed by BUG-1690, `emit_defer_stmt` deleted]
+   *M*: five bounds auto-guards are still spliced as C by `emit_auto_guards` instead of
+   being IR branches — the ones in a loop condition or an `await` condition
+   (re-evaluated, so a guard hoisted before the statement would be checked once) and the
+   ones whose early return needs a zero value of an optional or struct type. The risk is
+   the class it was started to remove: a safety rule that must be implemented twice.
+   Design and measurements: `docs/limitations-closed.md`, "[ARCHIVED 2026-11-14] OPEN —
+   BRANCH `loving-davinci-ii7a90`", section M.
 
 ## OPEN — residuals of the 2026-11-13 audit (BUG-1609..1643; measured, reproducers in `tests/zer_gaps/`)
 
@@ -482,9 +461,25 @@ What is machine-checked, and where the chain stops:
   width and is 0. Cast the value first (`(u32)s << 12`).
 - `if (i < 8) { return reg[i]; }` on an MMIO pointer with max index 7 still gets the
   auto-guard (precision).
-- `@cpu_save_context` / `@cpu_restore_context` emit `sd` / `ld` for riscv32 (RV64-only
-  instructions): the build fails on a 32-bit RISC-V target.
-- `**u32 hold = &(&X);` (address of an rvalue) is accepted by the checker and refused by GCC.
+- `@cpu_save_context` / `@cpu_restore_context` name callee-saved registers in the asm
+  clobber list; the cross-GCC is reported to refuse that on ARM / RISC-V where it keeps a
+  frame pointer ("s0 cannot be used in asm"). NOT re-measured on 2026-12-02 (no cross-GCC
+  on that machine); clang builds `tests/zer/dalpha4_context_switch.zer` for riscv32,
+  riscv64, aarch64, Cortex-M4, ARMv7-A and i686. `tools/cross_target_sweep.sh` excuses
+  the program under a GCC only.
+- Type spelling (LOW, loud): `[*]T[N]` is a SLICE OF ARRAYS while `?[*]T[N]`, `?T[N]` and
+  `?*T[N]` are arrays of N optionals (BUG-1687 made the slice case follow the `?` rule).
+  An array of non-optional slices is spelled through a typedef (`typedef [*]u8 Bytes;
+  Bytes[2] a;`). An identity cast of a slice, `(const [*]u8)"x"`, is refused as "invalid
+  cast from 'const [*]u8' to 'const [*]u8'" (a pointer identity cast is elided).
+- [residual of: `@truncate` / `@saturate` in a comptime body — closed by BUG-1685] A
+  FLOAT source is not folded: `comptime u8 F() { f32 x = 300.5; return @saturate(u8, x);
+  }` is "could not be evaluated at compile time" (the integer interpreter holds no
+  floats). Loud; saturate at run time, or fold from an integer.
+- [residual of: a literal-only callee's return summary — closed by BUG-1688] Only a BARE
+  literal is static in the return summary; a literal inside a struct literal (`return {
+  .n = "x" };`) or under a cast still makes the summary incomplete (over-rejection at the
+  caller's sink, loud).
 
 **D. Recorded design decisions (not defects).**
 - A local array passed to a funcptr PARAMETER of type `[*]T` is not `keep` (a retaining

@@ -1,0 +1,53 @@
+// BUG-1689: `orelse` with a VALUE or BLOCK fallback inside a defer body is
+// allowed (it was banned as an emission impossibility of the raw-AST defer
+// emitter, which no longer exists — a defer body is IR, cloned per fire).
+// The fallback runs when the defer FIRES: each fire re-evaluates it. Covers a
+// value fallback, a block fallback, a fire per loop iteration with `continue`,
+// an early return through nested scopes, a goto loop, and a fallback that
+// reads a local assigned after the registration. Replaces the negative
+// tests/zer_fail/orelse_value_in_defer.zer.
+u32 G = 0;
+?u32 none() { return null; }
+?u32 some() { return 5; }
+void add(u32 v) { G = G * 10 + v; }
+u32 g1(bool early) {
+    defer add(none() orelse 1);
+    {
+        defer add(some() orelse 9);
+        if (early) { return 0; }
+        defer { u32 z = none() orelse 3; add(z); }
+    }
+    return 0;
+}
+u32 g2(u32 n) {
+    u32 i = 0;
+top:
+    if (i < n) {
+        defer add(none() orelse 4);
+        i += 1;
+        goto top;
+    }
+    return 0;
+}
+u32 g3(bool c) {
+    for (u32 i = 0; i < 3; i += 1) {
+        defer add(some() orelse 0);
+        if (c) { continue; }
+    }
+    return 0;
+}
+u32 g4() {
+    u32 k = 0;
+    defer { u32 z = none() orelse k; add(z); }
+    defer { none() orelse { add(2); }; }
+    k = 7;
+    return 0;
+}
+i32 main() {
+    G = 0; g1(true);  if (G != 51) { return 1; }
+    G = 0; g1(false); if (G != 351) { return 2; }
+    G = 0; g2(3);     if (G != 444) { return 3; }
+    G = 0; g3(true);  if (G != 555) { return 4; }
+    G = 0; g4();      if (G != 27) { return 5; }
+    return 0;
+}

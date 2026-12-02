@@ -1,0 +1,17 @@
+// BUG-1686: `Ring(*T, N).pop()` / `Ring(funcptr, N).pop()` — the element's
+// optional `?*T` IS the pointer (null sentinel), but pop's body read `.value` /
+// `.has_value` out of it, and GCC refused every such program. Empty is NULL.
+u32 X = 7;
+u32 inc(u32 x) { return x + 1; }
+Ring(*u32, 2) rp;
+Ring(*(u32) -> u32, 2) rf;
+i32 main() {
+    rp.push(&X);
+    *u32 p = rp.pop() orelse { return 1; };
+    if (*p != 7) { return 2; }
+    if (rp.pop()) |q| { return 3; }
+    rf.push(inc);
+    *(u32) -> u32 f = rf.pop() orelse { return 4; };
+    if (f(1) != 2) { return 5; }
+    return 0;
+}

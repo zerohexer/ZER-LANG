@@ -1,0 +1,19 @@
+// BUG-1682: a `*opaque` LOCAL passed to a `?*opaque` PARAMETER arrived as NULL.
+// `?*opaque` is the struct `{_zer_opaque value; has_value}`; the IR call-site
+// wrap took ANY pointer-typed argument for the null literal (whose temp is the
+// placeholder `*void`) and emitted `{ .has_value = 0 }` — silently. A direct
+// call, a funcptr call, and a cast expression as the argument; the null literal
+// still arrives as null.
+u32 X = 1;
+bool isnull(?*opaque q) { if (q) |p| { return false; } return true; }
+bool two(u32 a, ?*opaque q) { return isnull(q); }
+i32 main() {
+    *opaque o = (*opaque)&X;
+    if (isnull(o)) { return 1; }
+    if (two(3, o)) { return 2; }
+    if (isnull((*opaque)&X)) { return 3; }
+    *(?*opaque) -> bool fp = isnull;
+    if (fp(o)) { return 4; }
+    if (!isnull(null)) { return 5; }
+    return 0;
+}

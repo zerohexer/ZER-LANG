@@ -1,0 +1,18 @@
+// BUG-1681: `@ptrtoint(o)` with `o` a `*opaque` — which is the C struct
+// `_zer_opaque {ptr, type_id}` — was emitted `(uintptr_t)(o)`, refused by GCC
+// ("aggregate value used where an integer was expected"). Its address is
+// `.ptr`, in both emitter paths. A parameter, a `const *opaque`, an if-unwrap
+// capture of a `?*opaque`, and a global initializer-free global.
+u32 X = 1;
+*opaque GO = (*opaque)&X;
+usize f(?*opaque q) { if (q) |p| { return @ptrtoint(p); } return 0; }
+usize g(const *opaque q) { return @ptrtoint(q); }
+i32 main() {
+    *opaque o = (*opaque)&X;
+    usize want = @ptrtoint(&X);
+    if (@ptrtoint(o) != want) { return 1; }
+    if (f(o) != want) { return 2; }
+    if (g(o) != want) { return 3; }
+    if (@ptrtoint(GO) != want) { return 4; }
+    return 0;
+}

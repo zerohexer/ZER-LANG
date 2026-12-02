@@ -1,0 +1,12 @@
+// expect-error: cannot take the address of this expression
+// BUG-1679: `&"text"` was emitted as the address of a C compound literal
+// `&((_zer_slice_u8){ "hello", 5 })` — AUTOMATIC storage. Returned from a
+// function it dangled: the caller read the slice header out of a dead frame
+// (measured: `.len` came back wrong after one unrelated call). A string
+// literal is a value; bind it to a `const [*]u8` and point at that.
+*const [*]u8 f() { return &"hello"; }
+u64 sl(*const [*]u8 p) { return (u64)(*p).len; }
+i32 main() {
+    if (sl(f()) != 5) { return 1; }
+    return 0;
+}

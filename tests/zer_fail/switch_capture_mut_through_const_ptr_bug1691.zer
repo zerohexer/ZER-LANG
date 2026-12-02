@@ -1,0 +1,11 @@
+// expect-error: cannot write through const pointer
+// BUG-1691: the optional-switch spelling of the capture rule.
+struct O { ?u32 o; }
+const O GO = { .o = 3 };
+void t(const *O cpo) {
+    switch (cpo.o) {
+        null => { }
+        default => |*v| { *v = 9; }
+    }
+}
+i32 main() { t(&GO); return 0; }

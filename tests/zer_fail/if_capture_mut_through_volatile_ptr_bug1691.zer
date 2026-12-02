@@ -1,0 +1,8 @@
+// expect-error: cannot initialize non-volatile pointer from volatile
+// BUG-1691: a capture of an optional reached through a `volatile *O` was a
+// plain pointer — volatile was never propagated to a capture at all.
+struct O { ?u32 o; }
+void t(volatile *O vpo) {
+    if (vpo.o) |*v| { *u32 z = v; *z = 1; }
+}
+i32 main() { return 0; }

@@ -1,0 +1,18 @@
+// expect-error: cannot take the address of this expression
+// BUG-1679: the address-of sink had its own deny-list (call results only); the
+// assignment sink's allow-list `expr_is_assignable_place` (BUG-1525) is the one
+// place query, and `&` now asks it. Each of these reached GCC ("lvalue required
+// as unary '&' operand"): an arithmetic result, a cast, an address, a view, a
+// literal. One file, one line each — the first one rejected is enough, every
+// other line is rejected for the same reason.
+u32 X = 5;
+u32[4] ar;
+void sink(*opaque p) { }
+i32 main() {
+    sink((*opaque)&(X + 1));
+    sink((*opaque)&(u32)X);
+    sink((*opaque)&(&X));
+    sink((*opaque)&ar[0..2]);
+    sink((*opaque)&5);
+    return 0;
+}

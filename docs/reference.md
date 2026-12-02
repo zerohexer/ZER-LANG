@@ -379,6 +379,27 @@ u32 main() {
 }
 ```
 
+A `?` in front makes an array of OPTIONALS, whatever follows it: `?u32[4]`,
+`?*Task[4]`, `?[*]u8[4]` are each four optionals (BUG-1687 made the slice spelling
+follow the rule). Without the `?`, `[*]u8[4]` is a slice of `u8[4]` arrays — for an
+array of slices, name the slice type first (`typedef [*]u8 Bytes; Bytes[4] parts;`).
+
+```zer
+u8[3] data;
+typedef [*]u8 Bytes;
+u32 main() {
+    ?[*]u8[2] maybe;            // two optional slices
+    Bytes[2] parts;             // two slices
+    data[1] = 5;
+    maybe[1] = data[0..3];
+    parts[0] = data[1..3];
+    if (maybe[0]) |s| { return 1; }
+    if (maybe[1]) |s| { if (s[1] != 5) { return 2; } } else { return 3; }
+    if (parts[0][0] != 5) { return 4; }
+    return 0;
+}
+```
+
 **EXAMPLE**
 ```zer
 u32[4] scores;
@@ -1863,21 +1884,38 @@ void f() {
 }
 ```
 
-`orelse` with a **value or block fallback** is banned inside a defer body — the
-defer body cannot express orelse's branch. Compute the value before the defer.
-(`orelse return` / `break` / `continue` are already banned there too, because
-they corrupt cleanup flow.)
+`orelse` with a **value or block fallback** works inside a defer body, like
+anywhere else — the fallback is evaluated when the defer FIRES, not when it is
+registered. The control-flow forms `orelse return` / `orelse break` /
+`orelse continue` are banned there (they would leave the cleanup half-run), and
+so is a `break` / `continue` / `goto` / `return` inside a fallback block.
 
-<!-- audit: expect-error: cannot use 'orelse' with a value/block fallback inside a defer body -->
+```zer
+?u32 maybe() { return null; }
+u32 total = 0;
+void use(u32 v) { total += v; }
+
+void f() {
+    u32 k = 1;
+    defer use(maybe() orelse k);                     // reads k when the defer fires
+    defer { maybe() orelse { total += 100; }; }      // block fallback
+    k = 5;
+}
+
+u32 main() {
+    f();
+    if (total != 105) { return 1; }
+    return 0;
+}
+```
+
+<!-- audit: expect-error: cannot use 'orelse return' inside defer block -->
 ```zer
 ?u32 maybe() { return 3; }
-u32 g = 1;
 void use(u32 v) { }
 
 void f() {
-    defer { u32 z = maybe() orelse g; }   // COMPILE ERROR
-    u32 z = maybe() orelse g;             // OK — compute it first
-    defer { use(z); }
+    defer use(maybe() orelse return);   // COMPILE ERROR — would skip the rest of the cleanup
 }
 ```
 
@@ -2845,6 +2883,28 @@ u32 main() {
   a `shared struct` either (no Pool / Ring / Slab / Arena can). To pass data between
   threads, put a plain array plus its indices in a `shared struct` (every access is
   auto-locked), or use `@atomic_*` on the indices.
+- `pop()` returns `?T` — null when the Ring is empty. For an OPTIONAL element that is a
+  nested optional, unwrapped one level at a time; for a pointer or funcptr element the
+  result is a nullable pointer:
+  ```zer
+  Ring(?u32, 4) q;
+  u32 X = 7;
+  Ring(*u32, 4) ptrs;
+  u32 main() {
+      ?u32 none = null;
+      q.push(5);
+      q.push(none);                              // a null ELEMENT
+      ?u32 a = q.pop() orelse { return 1; };     // the element: 5
+      ?u32 b = q.pop() orelse { return 2; };     // the element: null
+      if (q.pop()) |e| { return 3; }             // empty
+      if (a) |v| { if (v != 5) { return 4; } } else { return 5; }
+      if (b) |v| { return 6; }
+      ptrs.push(&X);
+      *u32 p = ptrs.pop() orelse { return 7; };
+      if (*p != 7) { return 8; }
+      return 0;
+  }
+  ```
 - The element type cannot be a unique resource — `Arena`, `Pool`, `Slab`, `Ring`,
   `Barrier`, `Semaphore`, an async task, or an aggregate carrying one. A Ring copies
   elements in and out by value, and a copy of those is a second owner of one state.
@@ -5675,6 +5735,21 @@ the emitted `f32` code is (BUG-1205).
 A `const`'s value is its initializer wrapped to its declared type, everywhere it is
 used — `const u8 S3 = 200 + 200;` is 144, and `u8[S3]` has 144 elements (BUG-1209).
 
+The integer conversions fold too: a C-style cast, `@truncate(T, x)` (keeps the low
+bits) and `@saturate(T, x)` (clamps to T's range, reading `x` in its own signedness)
+give the same constant the run-time conversion gives.
+
+```zer
+comptime u8 LOW(u32 x) { return @truncate(u8, x); }
+comptime i8 CLAMP(i32 x) { return @saturate(i8, x); }
+u32 main() {
+    if (LOW(300) != 44) { return 1; }
+    if (CLAMP(-300) != -128) { return 2; }
+    if (CLAMP(5) != 5) { return 3; }
+    return 0;
+}
+```
+
 ---
 
 ### Designated Initializers
@@ -6077,6 +6152,45 @@ A value — a cast `(u32)x`, an intrinsic result `@truncate(u32, x)`, `~x`, `x +
 call returning a value — is a compile error ("not an lvalue"), never a write that is
 silently discarded. A field or element reached THROUGH a pointer, slice or Handle is a
 place whatever produced the pointer (`get().v = 1` when `get` returns `*T`).
+An enum variant `E.a` is a constant, not a place.
+
+### Address-of
+
+`&x` takes the address of a PLACE — the same places an assignment can write, minus
+the bit-slice (`x[7..4]` has no address). The address of a VALUE is a compile error
+("cannot take the address of this expression"): a literal, `&"text"` (a string
+literal is a value — bind it to a `const [*]u8` and point at that), an arithmetic
+result, a cast, an intrinsic result, `&(&x)`, a view `&a[0..2]`, a call result
+(`&f()`, `&f().v` when `f` returns a struct by value), an enum variant.
+
+The pointer carries the qualifiers of the storage it names: `&` of anything reached
+through a `const` (or `volatile`) pointer or slice — a field, an element, `*p` itself —
+is a `const *T` (`volatile *T`), and so is a `|*v|` capture of an optional or a union
+reached that way.
+
+```zer
+struct P { u32 x; u32[2] w; }
+u32 X = 5;
+P gp;
+u32 rd(*u32 p) { return *p; }
+u32 main() {
+    gp.w[1] = 9;
+    *P pp = &gp;
+    if (rd(&X) != 5) { return 1; }          // a variable
+    if (rd(&gp.w[1]) != 9) { return 2; }    // an element of a field
+    if (rd(&pp.w[1]) != 9) { return 3; }    // through a pointer
+    return 0;
+}
+```
+
+<!-- audit: expect-error: cannot take the address of this expression -->
+```zer
+*const [*]u8 name() { return &"hello"; }   // COMPILE ERROR — a literal is a value
+```
+
+`&arr` of a whole array is a pointer to the array; it can be handed on as `*opaque`,
+compared, or turned into an address (`@ptrtoint(&arr)`), but not declared as a
+variable — `*u32[4] p` is refused in favour of a slice.
 
 ### Precedence
 

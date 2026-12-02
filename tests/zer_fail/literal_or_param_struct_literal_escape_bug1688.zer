@@ -1,0 +1,12 @@
+// expect-error: pointer will dangle when the frame returns
+// BUG-1688 negative twin for the STRUCT-LITERAL sink, which now asks the one
+// call-result policy (call_result_escapes): `pick2` may return its parameter,
+// so a struct literal holding `pick2(local)` stored in a global dangles.
+const [*]u8 pick2(const [*]u8 p, bool c) { if (c) { return "literal"; } return p; }
+struct Rec { const [*]u8 n; }
+Rec g_rec;
+void stash() { u8[4] b; g_rec = { .n = pick2(b, false) }; }
+i32 main() {
+    stash();
+    return (i32)g_rec.n.len;
+}

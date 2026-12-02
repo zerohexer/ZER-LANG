@@ -1,0 +1,333 @@
+// BUG-1685: `@truncate` / `@saturate` in a comptime body were "could not be
+// evaluated at compile time". Each cell folds the intrinsic at compile time and
+// computes it again at run time through a volatile; the two must agree. Values
+// cross every edge: sign, the target width, a u64 above the i64 range is NOT
+// in this file (a comptime argument cannot hold one — docs/limitations.md).
+comptime u8 C1(i32 x) { return @truncate(u8, x); }
+u8 R1(i32 x) { return @truncate(u8, x); }
+comptime u8 C2(i32 x) { return @saturate(u8, x); }
+u8 R2(i32 x) { return @saturate(u8, x); }
+comptime i8 C3(i32 x) { return @truncate(i8, x); }
+i8 R3(i32 x) { return @truncate(i8, x); }
+comptime i8 C4(i32 x) { return @saturate(i8, x); }
+i8 R4(i32 x) { return @saturate(i8, x); }
+comptime u16 C5(i32 x) { return @truncate(u16, x); }
+u16 R5(i32 x) { return @truncate(u16, x); }
+comptime u16 C6(i32 x) { return @saturate(u16, x); }
+u16 R6(i32 x) { return @saturate(u16, x); }
+comptime i32 C7(i32 x) { return @truncate(i32, x); }
+i32 R7(i32 x) { return @truncate(i32, x); }
+comptime i32 C8(i32 x) { return @saturate(i32, x); }
+i32 R8(i32 x) { return @saturate(i32, x); }
+comptime u5 C9(i32 x) { return @truncate(u5, x); }
+u5 R9(i32 x) { return @truncate(u5, x); }
+comptime u5 C10(i32 x) { return @saturate(u5, x); }
+u5 R10(i32 x) { return @saturate(u5, x); }
+comptime i5 C11(i32 x) { return @truncate(i5, x); }
+i5 R11(i32 x) { return @truncate(i5, x); }
+comptime i5 C12(i32 x) { return @saturate(i5, x); }
+i5 R12(i32 x) { return @saturate(i5, x); }
+comptime u64 C13(i32 x) { return @truncate(u64, x); }
+u64 R13(i32 x) { return @truncate(u64, x); }
+comptime u64 C14(i32 x) { return @saturate(u64, x); }
+u64 R14(i32 x) { return @saturate(u64, x); }
+comptime u8 C15(u32 x) { return @truncate(u8, x); }
+u8 R15(u32 x) { return @truncate(u8, x); }
+comptime u8 C16(u32 x) { return @saturate(u8, x); }
+u8 R16(u32 x) { return @saturate(u8, x); }
+comptime i8 C17(u32 x) { return @truncate(i8, x); }
+i8 R17(u32 x) { return @truncate(i8, x); }
+comptime i8 C18(u32 x) { return @saturate(i8, x); }
+i8 R18(u32 x) { return @saturate(i8, x); }
+comptime u16 C19(u32 x) { return @truncate(u16, x); }
+u16 R19(u32 x) { return @truncate(u16, x); }
+comptime u16 C20(u32 x) { return @saturate(u16, x); }
+u16 R20(u32 x) { return @saturate(u16, x); }
+comptime i32 C21(u32 x) { return @truncate(i32, x); }
+i32 R21(u32 x) { return @truncate(i32, x); }
+comptime i32 C22(u32 x) { return @saturate(i32, x); }
+i32 R22(u32 x) { return @saturate(i32, x); }
+comptime u5 C23(u32 x) { return @truncate(u5, x); }
+u5 R23(u32 x) { return @truncate(u5, x); }
+comptime u5 C24(u32 x) { return @saturate(u5, x); }
+u5 R24(u32 x) { return @saturate(u5, x); }
+comptime i5 C25(u32 x) { return @truncate(i5, x); }
+i5 R25(u32 x) { return @truncate(i5, x); }
+comptime i5 C26(u32 x) { return @saturate(i5, x); }
+i5 R26(u32 x) { return @saturate(i5, x); }
+comptime u64 C27(u32 x) { return @truncate(u64, x); }
+u64 R27(u32 x) { return @truncate(u64, x); }
+comptime u64 C28(u32 x) { return @saturate(u64, x); }
+u64 R28(u32 x) { return @saturate(u64, x); }
+comptime u8 C29(u64 x) { return @truncate(u8, x); }
+u8 R29(u64 x) { return @truncate(u8, x); }
+comptime u8 C30(u64 x) { return @saturate(u8, x); }
+u8 R30(u64 x) { return @saturate(u8, x); }
+comptime i8 C31(u64 x) { return @truncate(i8, x); }
+i8 R31(u64 x) { return @truncate(i8, x); }
+comptime i8 C32(u64 x) { return @saturate(i8, x); }
+i8 R32(u64 x) { return @saturate(i8, x); }
+comptime u16 C33(u64 x) { return @truncate(u16, x); }
+u16 R33(u64 x) { return @truncate(u16, x); }
+comptime u16 C34(u64 x) { return @saturate(u16, x); }
+u16 R34(u64 x) { return @saturate(u16, x); }
+comptime i32 C35(u64 x) { return @truncate(i32, x); }
+i32 R35(u64 x) { return @truncate(i32, x); }
+comptime i32 C36(u64 x) { return @saturate(i32, x); }
+i32 R36(u64 x) { return @saturate(i32, x); }
+comptime u5 C37(u64 x) { return @truncate(u5, x); }
+u5 R37(u64 x) { return @truncate(u5, x); }
+comptime u5 C38(u64 x) { return @saturate(u5, x); }
+u5 R38(u64 x) { return @saturate(u5, x); }
+comptime i5 C39(u64 x) { return @truncate(i5, x); }
+i5 R39(u64 x) { return @truncate(i5, x); }
+comptime i5 C40(u64 x) { return @saturate(i5, x); }
+i5 R40(u64 x) { return @saturate(i5, x); }
+comptime u64 C41(u64 x) { return @truncate(u64, x); }
+u64 R41(u64 x) { return @truncate(u64, x); }
+comptime u64 C42(u64 x) { return @saturate(u64, x); }
+u64 R42(u64 x) { return @saturate(u64, x); }
+comptime u8 C43(i64 x) { return @truncate(u8, x); }
+u8 R43(i64 x) { return @truncate(u8, x); }
+comptime u8 C44(i64 x) { return @saturate(u8, x); }
+u8 R44(i64 x) { return @saturate(u8, x); }
+comptime i8 C45(i64 x) { return @truncate(i8, x); }
+i8 R45(i64 x) { return @truncate(i8, x); }
+comptime i8 C46(i64 x) { return @saturate(i8, x); }
+i8 R46(i64 x) { return @saturate(i8, x); }
+comptime u16 C47(i64 x) { return @truncate(u16, x); }
+u16 R47(i64 x) { return @truncate(u16, x); }
+comptime u16 C48(i64 x) { return @saturate(u16, x); }
+u16 R48(i64 x) { return @saturate(u16, x); }
+comptime i32 C49(i64 x) { return @truncate(i32, x); }
+i32 R49(i64 x) { return @truncate(i32, x); }
+comptime i32 C50(i64 x) { return @saturate(i32, x); }
+i32 R50(i64 x) { return @saturate(i32, x); }
+comptime u5 C51(i64 x) { return @truncate(u5, x); }
+u5 R51(i64 x) { return @truncate(u5, x); }
+comptime u5 C52(i64 x) { return @saturate(u5, x); }
+u5 R52(i64 x) { return @saturate(u5, x); }
+comptime i5 C53(i64 x) { return @truncate(i5, x); }
+i5 R53(i64 x) { return @truncate(i5, x); }
+comptime i5 C54(i64 x) { return @saturate(i5, x); }
+i5 R54(i64 x) { return @saturate(i5, x); }
+comptime u64 C55(i64 x) { return @truncate(u64, x); }
+u64 R55(i64 x) { return @truncate(u64, x); }
+comptime u64 C56(i64 x) { return @saturate(u64, x); }
+u64 R56(i64 x) { return @saturate(u64, x); }
+comptime u32 WID() { u32 x = 300; u8 t = @truncate(u8, x); u8 s = t + 250; return (u32)s; }
+i32 main() {
+    { volatile i32 v = -300; i32 w = v; if (C1(-300) != R1(w)) { return 1; } }
+    { volatile i32 v = -128; i32 w = v; if (C1(-128) != R1(w)) { return 1; } }
+    { volatile i32 v = -1; i32 w = v; if (C1(-1) != R1(w)) { return 1; } }
+    { volatile i32 v = 127; i32 w = v; if (C1(127) != R1(w)) { return 1; } }
+    { volatile i32 v = 128; i32 w = v; if (C1(128) != R1(w)) { return 1; } }
+    { volatile i32 v = 300; i32 w = v; if (C1(300) != R1(w)) { return 1; } }
+    { volatile i32 v = -300; i32 w = v; if (C2(-300) != R2(w)) { return 2; } }
+    { volatile i32 v = -128; i32 w = v; if (C2(-128) != R2(w)) { return 2; } }
+    { volatile i32 v = -1; i32 w = v; if (C2(-1) != R2(w)) { return 2; } }
+    { volatile i32 v = 127; i32 w = v; if (C2(127) != R2(w)) { return 2; } }
+    { volatile i32 v = 128; i32 w = v; if (C2(128) != R2(w)) { return 2; } }
+    { volatile i32 v = 300; i32 w = v; if (C2(300) != R2(w)) { return 2; } }
+    { volatile i32 v = -300; i32 w = v; if (C3(-300) != R3(w)) { return 3; } }
+    { volatile i32 v = -128; i32 w = v; if (C3(-128) != R3(w)) { return 3; } }
+    { volatile i32 v = -1; i32 w = v; if (C3(-1) != R3(w)) { return 3; } }
+    { volatile i32 v = 127; i32 w = v; if (C3(127) != R3(w)) { return 3; } }
+    { volatile i32 v = 128; i32 w = v; if (C3(128) != R3(w)) { return 3; } }
+    { volatile i32 v = 300; i32 w = v; if (C3(300) != R3(w)) { return 3; } }
+    { volatile i32 v = -300; i32 w = v; if (C4(-300) != R4(w)) { return 4; } }
+    { volatile i32 v = -128; i32 w = v; if (C4(-128) != R4(w)) { return 4; } }
+    { volatile i32 v = -1; i32 w = v; if (C4(-1) != R4(w)) { return 4; } }
+    { volatile i32 v = 127; i32 w = v; if (C4(127) != R4(w)) { return 4; } }
+    { volatile i32 v = 128; i32 w = v; if (C4(128) != R4(w)) { return 4; } }
+    { volatile i32 v = 300; i32 w = v; if (C4(300) != R4(w)) { return 4; } }
+    { volatile i32 v = -300; i32 w = v; if (C5(-300) != R5(w)) { return 5; } }
+    { volatile i32 v = -128; i32 w = v; if (C5(-128) != R5(w)) { return 5; } }
+    { volatile i32 v = -1; i32 w = v; if (C5(-1) != R5(w)) { return 5; } }
+    { volatile i32 v = 127; i32 w = v; if (C5(127) != R5(w)) { return 5; } }
+    { volatile i32 v = 128; i32 w = v; if (C5(128) != R5(w)) { return 5; } }
+    { volatile i32 v = 300; i32 w = v; if (C5(300) != R5(w)) { return 5; } }
+    { volatile i32 v = -300; i32 w = v; if (C6(-300) != R6(w)) { return 6; } }
+    { volatile i32 v = -128; i32 w = v; if (C6(-128) != R6(w)) { return 6; } }
+    { volatile i32 v = -1; i32 w = v; if (C6(-1) != R6(w)) { return 6; } }
+    { volatile i32 v = 127; i32 w = v; if (C6(127) != R6(w)) { return 6; } }
+    { volatile i32 v = 128; i32 w = v; if (C6(128) != R6(w)) { return 6; } }
+    { volatile i32 v = 300; i32 w = v; if (C6(300) != R6(w)) { return 6; } }
+    { volatile i32 v = -300; i32 w = v; if (C7(-300) != R7(w)) { return 7; } }
+    { volatile i32 v = -128; i32 w = v; if (C7(-128) != R7(w)) { return 7; } }
+    { volatile i32 v = -1; i32 w = v; if (C7(-1) != R7(w)) { return 7; } }
+    { volatile i32 v = 127; i32 w = v; if (C7(127) != R7(w)) { return 7; } }
+    { volatile i32 v = 128; i32 w = v; if (C7(128) != R7(w)) { return 7; } }
+    { volatile i32 v = 300; i32 w = v; if (C7(300) != R7(w)) { return 7; } }
+    { volatile i32 v = -300; i32 w = v; if (C8(-300) != R8(w)) { return 8; } }
+    { volatile i32 v = -128; i32 w = v; if (C8(-128) != R8(w)) { return 8; } }
+    { volatile i32 v = -1; i32 w = v; if (C8(-1) != R8(w)) { return 8; } }
+    { volatile i32 v = 127; i32 w = v; if (C8(127) != R8(w)) { return 8; } }
+    { volatile i32 v = 128; i32 w = v; if (C8(128) != R8(w)) { return 8; } }
+    { volatile i32 v = 300; i32 w = v; if (C8(300) != R8(w)) { return 8; } }
+    { volatile i32 v = -300; i32 w = v; if (C9(-300) != R9(w)) { return 9; } }
+    { volatile i32 v = -128; i32 w = v; if (C9(-128) != R9(w)) { return 9; } }
+    { volatile i32 v = -1; i32 w = v; if (C9(-1) != R9(w)) { return 9; } }
+    { volatile i32 v = 127; i32 w = v; if (C9(127) != R9(w)) { return 9; } }
+    { volatile i32 v = 128; i32 w = v; if (C9(128) != R9(w)) { return 9; } }
+    { volatile i32 v = 300; i32 w = v; if (C9(300) != R9(w)) { return 9; } }
+    { volatile i32 v = -300; i32 w = v; if (C10(-300) != R10(w)) { return 10; } }
+    { volatile i32 v = -128; i32 w = v; if (C10(-128) != R10(w)) { return 10; } }
+    { volatile i32 v = -1; i32 w = v; if (C10(-1) != R10(w)) { return 10; } }
+    { volatile i32 v = 127; i32 w = v; if (C10(127) != R10(w)) { return 10; } }
+    { volatile i32 v = 128; i32 w = v; if (C10(128) != R10(w)) { return 10; } }
+    { volatile i32 v = 300; i32 w = v; if (C10(300) != R10(w)) { return 10; } }
+    { volatile i32 v = -300; i32 w = v; if (C11(-300) != R11(w)) { return 11; } }
+    { volatile i32 v = -128; i32 w = v; if (C11(-128) != R11(w)) { return 11; } }
+    { volatile i32 v = -1; i32 w = v; if (C11(-1) != R11(w)) { return 11; } }
+    { volatile i32 v = 127; i32 w = v; if (C11(127) != R11(w)) { return 11; } }
+    { volatile i32 v = 128; i32 w = v; if (C11(128) != R11(w)) { return 11; } }
+    { volatile i32 v = 300; i32 w = v; if (C11(300) != R11(w)) { return 11; } }
+    { volatile i32 v = -300; i32 w = v; if (C12(-300) != R12(w)) { return 12; } }
+    { volatile i32 v = -128; i32 w = v; if (C12(-128) != R12(w)) { return 12; } }
+    { volatile i32 v = -1; i32 w = v; if (C12(-1) != R12(w)) { return 12; } }
+    { volatile i32 v = 127; i32 w = v; if (C12(127) != R12(w)) { return 12; } }
+    { volatile i32 v = 128; i32 w = v; if (C12(128) != R12(w)) { return 12; } }
+    { volatile i32 v = 300; i32 w = v; if (C12(300) != R12(w)) { return 12; } }
+    { volatile i32 v = -300; i32 w = v; if (C13(-300) != R13(w)) { return 13; } }
+    { volatile i32 v = -128; i32 w = v; if (C13(-128) != R13(w)) { return 13; } }
+    { volatile i32 v = -1; i32 w = v; if (C13(-1) != R13(w)) { return 13; } }
+    { volatile i32 v = 127; i32 w = v; if (C13(127) != R13(w)) { return 13; } }
+    { volatile i32 v = 128; i32 w = v; if (C13(128) != R13(w)) { return 13; } }
+    { volatile i32 v = 300; i32 w = v; if (C13(300) != R13(w)) { return 13; } }
+    { volatile i32 v = -300; i32 w = v; if (C14(-300) != R14(w)) { return 14; } }
+    { volatile i32 v = -128; i32 w = v; if (C14(-128) != R14(w)) { return 14; } }
+    { volatile i32 v = -1; i32 w = v; if (C14(-1) != R14(w)) { return 14; } }
+    { volatile i32 v = 127; i32 w = v; if (C14(127) != R14(w)) { return 14; } }
+    { volatile i32 v = 128; i32 w = v; if (C14(128) != R14(w)) { return 14; } }
+    { volatile i32 v = 300; i32 w = v; if (C14(300) != R14(w)) { return 14; } }
+    { volatile u32 v = 127; u32 w = v; if (C15(127) != R15(w)) { return 15; } }
+    { volatile u32 v = 255; u32 w = v; if (C15(255) != R15(w)) { return 15; } }
+    { volatile u32 v = 256; u32 w = v; if (C15(256) != R15(w)) { return 15; } }
+    { volatile u32 v = 65536; u32 w = v; if (C15(65536) != R15(w)) { return 15; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C15(4294967295) != R15(w)) { return 15; } }
+    { volatile u32 v = 127; u32 w = v; if (C16(127) != R16(w)) { return 16; } }
+    { volatile u32 v = 255; u32 w = v; if (C16(255) != R16(w)) { return 16; } }
+    { volatile u32 v = 256; u32 w = v; if (C16(256) != R16(w)) { return 16; } }
+    { volatile u32 v = 65536; u32 w = v; if (C16(65536) != R16(w)) { return 16; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C16(4294967295) != R16(w)) { return 16; } }
+    { volatile u32 v = 127; u32 w = v; if (C17(127) != R17(w)) { return 17; } }
+    { volatile u32 v = 255; u32 w = v; if (C17(255) != R17(w)) { return 17; } }
+    { volatile u32 v = 256; u32 w = v; if (C17(256) != R17(w)) { return 17; } }
+    { volatile u32 v = 65536; u32 w = v; if (C17(65536) != R17(w)) { return 17; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C17(4294967295) != R17(w)) { return 17; } }
+    { volatile u32 v = 127; u32 w = v; if (C18(127) != R18(w)) { return 18; } }
+    { volatile u32 v = 255; u32 w = v; if (C18(255) != R18(w)) { return 18; } }
+    { volatile u32 v = 256; u32 w = v; if (C18(256) != R18(w)) { return 18; } }
+    { volatile u32 v = 65536; u32 w = v; if (C18(65536) != R18(w)) { return 18; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C18(4294967295) != R18(w)) { return 18; } }
+    { volatile u32 v = 127; u32 w = v; if (C19(127) != R19(w)) { return 19; } }
+    { volatile u32 v = 255; u32 w = v; if (C19(255) != R19(w)) { return 19; } }
+    { volatile u32 v = 256; u32 w = v; if (C19(256) != R19(w)) { return 19; } }
+    { volatile u32 v = 65536; u32 w = v; if (C19(65536) != R19(w)) { return 19; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C19(4294967295) != R19(w)) { return 19; } }
+    { volatile u32 v = 127; u32 w = v; if (C20(127) != R20(w)) { return 20; } }
+    { volatile u32 v = 255; u32 w = v; if (C20(255) != R20(w)) { return 20; } }
+    { volatile u32 v = 256; u32 w = v; if (C20(256) != R20(w)) { return 20; } }
+    { volatile u32 v = 65536; u32 w = v; if (C20(65536) != R20(w)) { return 20; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C20(4294967295) != R20(w)) { return 20; } }
+    { volatile u32 v = 127; u32 w = v; if (C21(127) != R21(w)) { return 21; } }
+    { volatile u32 v = 255; u32 w = v; if (C21(255) != R21(w)) { return 21; } }
+    { volatile u32 v = 256; u32 w = v; if (C21(256) != R21(w)) { return 21; } }
+    { volatile u32 v = 65536; u32 w = v; if (C21(65536) != R21(w)) { return 21; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C21(4294967295) != R21(w)) { return 21; } }
+    { volatile u32 v = 127; u32 w = v; if (C22(127) != R22(w)) { return 22; } }
+    { volatile u32 v = 255; u32 w = v; if (C22(255) != R22(w)) { return 22; } }
+    { volatile u32 v = 256; u32 w = v; if (C22(256) != R22(w)) { return 22; } }
+    { volatile u32 v = 65536; u32 w = v; if (C22(65536) != R22(w)) { return 22; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C22(4294967295) != R22(w)) { return 22; } }
+    { volatile u32 v = 127; u32 w = v; if (C23(127) != R23(w)) { return 23; } }
+    { volatile u32 v = 255; u32 w = v; if (C23(255) != R23(w)) { return 23; } }
+    { volatile u32 v = 256; u32 w = v; if (C23(256) != R23(w)) { return 23; } }
+    { volatile u32 v = 65536; u32 w = v; if (C23(65536) != R23(w)) { return 23; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C23(4294967295) != R23(w)) { return 23; } }
+    { volatile u32 v = 127; u32 w = v; if (C24(127) != R24(w)) { return 24; } }
+    { volatile u32 v = 255; u32 w = v; if (C24(255) != R24(w)) { return 24; } }
+    { volatile u32 v = 256; u32 w = v; if (C24(256) != R24(w)) { return 24; } }
+    { volatile u32 v = 65536; u32 w = v; if (C24(65536) != R24(w)) { return 24; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C24(4294967295) != R24(w)) { return 24; } }
+    { volatile u32 v = 127; u32 w = v; if (C25(127) != R25(w)) { return 25; } }
+    { volatile u32 v = 255; u32 w = v; if (C25(255) != R25(w)) { return 25; } }
+    { volatile u32 v = 256; u32 w = v; if (C25(256) != R25(w)) { return 25; } }
+    { volatile u32 v = 65536; u32 w = v; if (C25(65536) != R25(w)) { return 25; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C25(4294967295) != R25(w)) { return 25; } }
+    { volatile u32 v = 127; u32 w = v; if (C26(127) != R26(w)) { return 26; } }
+    { volatile u32 v = 255; u32 w = v; if (C26(255) != R26(w)) { return 26; } }
+    { volatile u32 v = 256; u32 w = v; if (C26(256) != R26(w)) { return 26; } }
+    { volatile u32 v = 65536; u32 w = v; if (C26(65536) != R26(w)) { return 26; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C26(4294967295) != R26(w)) { return 26; } }
+    { volatile u32 v = 127; u32 w = v; if (C27(127) != R27(w)) { return 27; } }
+    { volatile u32 v = 255; u32 w = v; if (C27(255) != R27(w)) { return 27; } }
+    { volatile u32 v = 256; u32 w = v; if (C27(256) != R27(w)) { return 27; } }
+    { volatile u32 v = 65536; u32 w = v; if (C27(65536) != R27(w)) { return 27; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C27(4294967295) != R27(w)) { return 27; } }
+    { volatile u32 v = 127; u32 w = v; if (C28(127) != R28(w)) { return 28; } }
+    { volatile u32 v = 255; u32 w = v; if (C28(255) != R28(w)) { return 28; } }
+    { volatile u32 v = 256; u32 w = v; if (C28(256) != R28(w)) { return 28; } }
+    { volatile u32 v = 65536; u32 w = v; if (C28(65536) != R28(w)) { return 28; } }
+    { volatile u32 v = 4294967295; u32 w = v; if (C28(4294967295) != R28(w)) { return 28; } }
+    { volatile u64 v = 256; u64 w = v; if (C29(256) != R29(w)) { return 29; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C29(9223372036854775807) != R29(w)) { return 29; } }
+    { volatile u64 v = 256; u64 w = v; if (C30(256) != R30(w)) { return 30; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C30(9223372036854775807) != R30(w)) { return 30; } }
+    { volatile u64 v = 256; u64 w = v; if (C31(256) != R31(w)) { return 31; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C31(9223372036854775807) != R31(w)) { return 31; } }
+    { volatile u64 v = 256; u64 w = v; if (C32(256) != R32(w)) { return 32; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C32(9223372036854775807) != R32(w)) { return 32; } }
+    { volatile u64 v = 256; u64 w = v; if (C33(256) != R33(w)) { return 33; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C33(9223372036854775807) != R33(w)) { return 33; } }
+    { volatile u64 v = 256; u64 w = v; if (C34(256) != R34(w)) { return 34; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C34(9223372036854775807) != R34(w)) { return 34; } }
+    { volatile u64 v = 256; u64 w = v; if (C35(256) != R35(w)) { return 35; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C35(9223372036854775807) != R35(w)) { return 35; } }
+    { volatile u64 v = 256; u64 w = v; if (C36(256) != R36(w)) { return 36; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C36(9223372036854775807) != R36(w)) { return 36; } }
+    { volatile u64 v = 256; u64 w = v; if (C37(256) != R37(w)) { return 37; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C37(9223372036854775807) != R37(w)) { return 37; } }
+    { volatile u64 v = 256; u64 w = v; if (C38(256) != R38(w)) { return 38; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C38(9223372036854775807) != R38(w)) { return 38; } }
+    { volatile u64 v = 256; u64 w = v; if (C39(256) != R39(w)) { return 39; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C39(9223372036854775807) != R39(w)) { return 39; } }
+    { volatile u64 v = 256; u64 w = v; if (C40(256) != R40(w)) { return 40; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C40(9223372036854775807) != R40(w)) { return 40; } }
+    { volatile u64 v = 256; u64 w = v; if (C41(256) != R41(w)) { return 41; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C41(9223372036854775807) != R41(w)) { return 41; } }
+    { volatile u64 v = 256; u64 w = v; if (C42(256) != R42(w)) { return 42; } }
+    { volatile u64 v = 9223372036854775807; u64 w = v; if (C42(9223372036854775807) != R42(w)) { return 42; } }
+    { volatile i64 v = -300; i64 w = v; if (C43(-300) != R43(w)) { return 43; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C43(9223372036854775807) != R43(w)) { return 43; } }
+    { volatile i64 v = -300; i64 w = v; if (C44(-300) != R44(w)) { return 44; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C44(9223372036854775807) != R44(w)) { return 44; } }
+    { volatile i64 v = -300; i64 w = v; if (C45(-300) != R45(w)) { return 45; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C45(9223372036854775807) != R45(w)) { return 45; } }
+    { volatile i64 v = -300; i64 w = v; if (C46(-300) != R46(w)) { return 46; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C46(9223372036854775807) != R46(w)) { return 46; } }
+    { volatile i64 v = -300; i64 w = v; if (C47(-300) != R47(w)) { return 47; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C47(9223372036854775807) != R47(w)) { return 47; } }
+    { volatile i64 v = -300; i64 w = v; if (C48(-300) != R48(w)) { return 48; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C48(9223372036854775807) != R48(w)) { return 48; } }
+    { volatile i64 v = -300; i64 w = v; if (C49(-300) != R49(w)) { return 49; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C49(9223372036854775807) != R49(w)) { return 49; } }
+    { volatile i64 v = -300; i64 w = v; if (C50(-300) != R50(w)) { return 50; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C50(9223372036854775807) != R50(w)) { return 50; } }
+    { volatile i64 v = -300; i64 w = v; if (C51(-300) != R51(w)) { return 51; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C51(9223372036854775807) != R51(w)) { return 51; } }
+    { volatile i64 v = -300; i64 w = v; if (C52(-300) != R52(w)) { return 52; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C52(9223372036854775807) != R52(w)) { return 52; } }
+    { volatile i64 v = -300; i64 w = v; if (C53(-300) != R53(w)) { return 53; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C53(9223372036854775807) != R53(w)) { return 53; } }
+    { volatile i64 v = -300; i64 w = v; if (C54(-300) != R54(w)) { return 54; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C54(9223372036854775807) != R54(w)) { return 54; } }
+    { volatile i64 v = -300; i64 w = v; if (C55(-300) != R55(w)) { return 55; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C55(9223372036854775807) != R55(w)) { return 55; } }
+    { volatile i64 v = -300; i64 w = v; if (C56(-300) != R56(w)) { return 56; } }
+    { volatile i64 v = 9223372036854775807; i64 w = v; if (C56(9223372036854775807) != R56(w)) { return 56; } }
+    // the result carries T's width into later arithmetic: (u8)300 + 250 wraps at 8 bits
+    if (WID() != 38) { return 200; }
+    return 0;
+}

@@ -1,0 +1,35 @@
+// BUG-1683: `Ring(?T, N).pop()` returns the nested optional `??T`. emit_type
+// put TYPE_OPTIONAL on the uN arm of its switch and read `intn.bits` out of an
+// optional — `_zer_opt_u128` — so every pop of a Ring of optionals failed in
+// GCC; and the `orelse` that unwraps one level copied the whole `??T` into the
+// `?T`. The nested optional now has its own typedef (`_zer_xopt2_<suffix>`) and
+// the copy unwraps one level. A value pushed, a null pushed, an empty pop.
+struct W { u32 val; }
+Ring(?W, 4) chan;
+Ring(?u5, 2) small;
+Ring(?*opaque, 2) ro;
+u32 X = 9;
+u32 take() {
+    ?W a = chan.pop() orelse { return 100; };
+    if (a) |v| { return v.val; }
+    return 200;
+}
+i32 main() {
+    W w; w.val = 41;
+    chan.push(w);
+    chan.push(null);
+    if (chan.pop()) |e| {
+        if (e) |v| { if (v.val != 41) { return 1; } } else { return 2; }
+    } else { return 3; }
+    if (take() != 200) { return 4; }
+    if (take() != 100) { return 5; }
+    ?u5 s = 31;
+    small.push(s);
+    ?u5 s2 = small.pop() orelse null;
+    if (s2) |v| { if (v != 31) { return 6; } } else { return 7; }
+    *opaque o = (*opaque)&X;
+    ro.push(o);
+    ?*opaque got = ro.pop() orelse null;
+    if (got) |p| { if (@ptrtoint(p) != @ptrtoint(&X)) { return 8; } } else { return 9; }
+    return 0;
+}

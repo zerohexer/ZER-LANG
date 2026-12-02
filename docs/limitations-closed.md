@@ -8335,3 +8335,50 @@ limitations B.17 (the ways a path is lost). The over-rejection as it stood, unde
    thread (race-free) is refused unless one lock covers both — keep the atomic counter in
    a global of its own. (Records carry no path; a first-level field key on named records
    would recover it, and would also accept two threads writing two fields of one struct.)
+
+## [CLOSED — BUG-1685, BUG-1688, BUG-1689 (2026-12-02): items 1-3 of "OPEN — measured while retiring the legacy ledger"]
+
+1. **`orelse` with a value or block fallback inside a `defer` body is refused**
+   (over-rejection). `defer cleanup(maybe() orelse 0);` and `defer { u32 z = none() orelse
+   g; }` report *"cannot use 'orelse' with a value/block fallback inside a defer body"*.
+   The ban dates from when a defer body was emitted from raw AST by an emitter with no
+   orelse arm; the body is real IR now (refactor L, stage 2), so the reason is gone, but
+   lifting a ban is a RELAXATION and has not been done. Rewrite: compute the value before
+   the `defer`, or use `if (opt) |v| { … }` in the body.
+2. **`@truncate` / `@saturate` do not fold in a `comptime` function body** (over-rejection):
+   `comptime u32 TR() { u32 x = 300; return @truncate(u8, x); }` reports *"body could not be
+   evaluated at compile time"*. A C-style cast does fold (`u8 y = (u8)x;`) — use it.
+3. **A call whose callee returns only literals is treated as possibly returning its
+   argument** (over-rejection, precision of the return summary):
+   ```zer
+   const [*]u8 pick(const [*]u8 unused) { return "literal"; }
+   const [*]u8 via() { u8[4] b; return pick(b); }   // "stack memory may escape through function return"
+   ```
+   A literal return has no provenance, so the summary could classify it static
+   (`ret_param_mask` 0), as `return null` already is. Real precision work on
+   `call_result_static_given_args`, and a relaxation.
+
+## [CLOSED — BUG-1684 (2026-12-02): "C. Values / bare metal", the riscv32 context-switch item]
+
+- `@cpu_save_context` / `@cpu_restore_context` emit `sd` / `ld` for riscv32 (RV64-only
+  instructions): the build fails on a 32-bit RISC-V target.
+
+## [CLOSED — BUG-1679 (2026-12-02): "C. Values / bare metal", the address-of-an-rvalue item]
+
+- `**u32 hold = &(&X);` (address of an rvalue) is accepted by the checker and refused by GCC.
+
+## [CLOSED — BUG-1690 (2026-12-02): refactor L stage 3 of "Two emitter refactors are unfinished"]
+
+1. **Two emitter refactors are unfinished (architectural debt, no known defect).**
+   *L, stage 3*: `emit_defer_stmt`, the last raw-AST statement emitter, still exists; a
+   defer body is lowered to IR at registration and every fire clones that template, but the
+   raw path is kept for the forms below. *M*: five bounds auto-guards are still spliced as
+   C by `emit_auto_guards` instead of being IR branches — the ones in a loop condition or
+   an `await` condition (re-evaluated, so a guard hoisted before the statement would be
+   checked once) and the ones whose early return needs a zero value of an optional or
+   struct type. The risk of both is the class they were started to remove: a safety rule
+   that must be implemented twice. Design and measurements:
+   `docs/limitations-closed.md`, "[ARCHIVED 2026-11-14] OPEN — BRANCH
+   `loving-davinci-ii7a90`", sections L and M.
+
+Closed part: `emit_defer_stmt` (and its private `emit_defer_shared_root`) deleted; `emit_defer_body` emits every fire from the IR template and treats a missing template as an internal error. Measured before deleting: no corpus program reached the raw path.

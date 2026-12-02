@@ -1,0 +1,10 @@
+// expect-error: stack memory may escape through function return
+// BUG-1688 negative twin: a literal return is static, but this callee ALSO
+// returns its parameter — the summary is "may return argument 0", so handing
+// it a local buffer and returning the result returns a stack address.
+const [*]u8 pick2(const [*]u8 p, bool c) { if (c) { return "literal"; } return p; }
+const [*]u8 via2() { u8[4] b; return pick2(b, false); }
+i32 main() {
+    const [*]u8 s = via2();
+    return (i32)s.len;
+}

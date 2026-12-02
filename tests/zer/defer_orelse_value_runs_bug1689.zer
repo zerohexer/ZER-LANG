@@ -1,0 +1,22 @@
+// BUG-1689: the value-fallback orelse in a defer body RUNS and yields the
+// optional's value. History: 2026-05-24 it was a silent miscompile (the raw-AST
+// defer emitter turned the orelse into `0`); 2026-08-02 (F3) it was banned and
+// this file became the ban's negative; since refactor L the body is IR, the ban
+// was lifted, and the file asserts the value at run time instead.
+?u32 maybe_value() { return 42; }
+u32 g_cleanup_arg;
+
+void cleanup(u32 x) { g_cleanup_arg = x; }
+
+void run() {
+    defer cleanup(maybe_value() orelse 0);
+}
+
+i32 main() {
+    g_cleanup_arg = 0;
+    run();
+    // EXPECTED: g_cleanup_arg == 42 (return 0)
+    // ACTUAL:   g_cleanup_arg == 0  (return 1) — orelse silently became 0
+    if (g_cleanup_arg == 42) { return 0; }
+    return 1;
+}

@@ -1,0 +1,9 @@
+// expect-error: cannot write through const pointer
+// BUG-1691: a `|*v|` capture points at the optional's storage. Its const-ness
+// was read off the ROOT variable only, so an optional reached through a
+// `const *O` parameter gave a writable capture. Pre-fix: built, faulted
+// writing .rodata.
+struct O { ?u32 o; }
+const O GO = { .o = 3 };
+void t(const *O cpo) { if (cpo.o) |*v| { *v = 9; } }
+i32 main() { t(&GO); return 0; }

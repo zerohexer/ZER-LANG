@@ -1,0 +1,9 @@
+// expect-error: cannot take the address of this expression
+// BUG-1679: a BIT-slice `x[7..4]` is a place for ASSIGNMENT (it lowers to a
+// mask-and-shift store) but has no address — `&x[7..4]` reached GCC.
+u32 X = 0xF0;
+void sink(*opaque p) { }
+i32 main() {
+    sink((*opaque)&X[7..4]);
+    return 0;
+}

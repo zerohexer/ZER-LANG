@@ -713,6 +713,19 @@ static TypeNode *parse_type_inner(Parser *p) {
             inner_array->array.elem = t;                      /* ARRAY(OPTIONAL(POINTER(T)), N) */
             return inner_array;
         }
+        /* BUG-1687: ?[*]T[N] — the same rule through a SLICE wrapper. The slice
+         * handler parsed T[N] as the element, so `?[*]u8[2] a;` was ONE optional
+         * slice of `u8[2]` arrays while `?*u8[2]` and `?u8[2]` are arrays of two
+         * optionals; `a[1] = s` then failed with "cannot index". */
+        if (t->optional.inner->kind == TYNODE_SLICE &&
+            t->optional.inner->slice.inner &&
+            t->optional.inner->slice.inner->kind == TYNODE_ARRAY) {
+            TypeNode *sl = t->optional.inner;                 /* SLICE(ARRAY(T,N)) */
+            TypeNode *inner_array = sl->slice.inner;          /* ARRAY(T, N) */
+            sl->slice.inner = inner_array->array.elem;        /* SLICE(T) */
+            inner_array->array.elem = t;                      /* ARRAY(OPTIONAL(SLICE(T)), N) */
+            return inner_array;
+        }
         /* Also: ?const *T[N] and ?volatile *T[N] — unwrap qualifier first */
         if (t->optional.inner->kind == TYNODE_CONST || t->optional.inner->kind == TYNODE_VOLATILE) {
             TypeNode *qual = t->optional.inner;

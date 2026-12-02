@@ -1,0 +1,11 @@
+// expect-error: cannot initialize mutable pointer from const
+// BUG-1691: the `&` qualifier walk followed a field / element step through a
+// const pointer but not an explicit DEREFERENCE: `&(*cp)` from a `const *u32`
+// was a writable `*u32`. Measured on the pre-fix compiler: this program built
+// and faulted writing .rodata (on bare metal: a silent write to const data).
+const u32 cg = 3;
+void t(const *u32 cp) {
+    *u32 w = &(*cp);
+    *w = 5;
+}
+i32 main() { t(&cg); return (i32)cg; }

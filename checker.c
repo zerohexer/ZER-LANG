@@ -3702,6 +3702,8 @@ static Node *keep_view_root_ident(Checker *c, Node *e) {
 }
 
 static bool struct_init_has_local_derived(Checker *c, Node *init);
+static bool call_result_static_given_args(Checker *c, Node *call);   /* BUG-1688 */
+static bool call_result_escapes(Checker *c, Node *call);
 /* BUG-1186: does `v` FORM A REFERENCE into the storage a union `|*w|` capture
  * points at? A reference is formed by the capture itself, anything derived from
  * it by a var-decl (`*P q = w;`), `&w.f` / `&w.a[i]`, a SLICE of an array inside
@@ -3957,7 +3959,12 @@ static bool arg_is_local_derived(Checker *c, Node *arg, int depth) {
              * element is still never followed. */
             if (escape_type_carries_ref(arg_type) ||
                 type_carries_data_pointer(arg_type, 0)) {
-                if (call_has_local_derived_arg(c, arg, depth + 1))
+                /* BUG-1688: and the result is not proven static by the callee's
+                 * summary — call_result_escapes' second half, which this leaf
+                 * re-inlined without (a nested `stash(pick(local))` with `pick`
+                 * returning only a literal was refused). */
+                if (call_has_local_derived_arg(c, arg, depth + 1) &&
+                    !call_result_static_given_args(c, arg))
                     return true;
             }
         }
@@ -4389,8 +4396,11 @@ static bool struct_init_has_local_derived(Checker *c, Node *init) {
                     return true;
             }
         }
-        /* Case D: call-result launder of a local-derived arg */
-        if (fv->kind == NODE_CALL && call_has_local_derived_arg(c, fv, 0))
+        /* Case D: call-result launder of a local-derived arg. BUG-1688: the ONE
+         * call-result policy, not its first half — a callee whose summary proves
+         * the result static (it returns only literals / globals, or returns no
+         * parameter that received the local) does not carry the local. */
+        if (fv->kind == NODE_CALL && call_result_escapes(c, fv))
             return true;
         /* BUG-1158: Cases A-D above were four hand-picked shapes. A field
          * VALUE is exactly an argument-shaped expression, and the question is
@@ -10581,6 +10591,9 @@ static Type *zero_value_nonnull_leaf(Type *t, const SField **leaf) {
 static Type *type_struct_literal(Checker *c, Node *sinit, Type *target, int line);
 static void ring_push_value_check(Checker *c, Type *elt, Node *arg, int line);   /* BUG-1523 */
 static bool expr_is_assignable_place(Checker *c, Node *t, int depth);   /* BUG-1525 */
+static bool expr_is_addressable_place(Checker *c, Node *t);              /* BUG-1679 */
+static void place_storage_qualifiers(Checker *c, Node *place, bool *is_const,
+                                     bool *is_volatile);                   /* BUG-1691 */
 static bool validate_struct_init(Checker *c, Node *sinit, Type *target_type, int line) {
     Type *st = type_unwrap_distinct(target_type);
     if (st->kind != TYPE_STRUCT) {
@@ -11370,12 +11383,13 @@ static void check_intrinsic_writes_const(Checker *c, Node *arg, int line,
         is_const = true;
     if (eff && type_dispatch_kind(eff) == TYPE_SLICE && eff->slice.is_const)
         is_const = true;
-    /* A `const u8[N] buf;` declaration carries the qualifier on the SYMBOL, not
-     * on an array type, so the type test alone would miss the array form. */
-    if (!is_const && arg->kind == NODE_IDENT) {
-        Symbol *s = scope_lookup(c->current_scope,
-            arg->ident.name, (uint32_t)arg->ident.name_len);
-        if (s && s->is_const) is_const = true;
+    /* An ARRAY's const-ness lives on its STORAGE, not its type: a `const u8[N]`
+     * declaration, a field of a const struct, an array reached through a const
+     * pointer or slice. BUG-1692: only the bare-name form was seen — `@cstr(
+     * cb.buf, …)` through a `const *B` compiled. The storage query of `&`. */
+    if (!is_const && eff && type_dispatch_kind(eff) == TYPE_ARRAY) {
+        bool qv = false;
+        place_storage_qualifiers(c, arg, &is_const, &qv);
     }
     if (!is_const) return;
     checker_error(c, line,
@@ -13051,6 +13065,44 @@ static int64_t ct_cast_value(Node *n, int64_t v) {
     return ct_wrap(v, tb, ts);
 }
 
+/* BUG-1685: `@truncate(T, x)` / `@saturate(T, x)` — the two integer
+ * narrowing intrinsics the interpreter folds. */
+static bool ct_is_narrowing_intrinsic(Node *n) {
+    return n && n->kind == NODE_INTRINSIC && n->intrinsic.arg_count == 1 &&
+           ((n->intrinsic.name_len == 8 && memcmp(n->intrinsic.name, "truncate", 8) == 0) ||
+            (n->intrinsic.name_len == 8 && memcmp(n->intrinsic.name, "saturate", 8) == 0));
+}
+
+/* Their value, as the emitted code computes it: `@truncate` keeps the low bits
+ * (the cast's wrap); `@saturate` clamps to [min(T), max(T)], reading the source
+ * in ITS signedness — a u64 above INT64_MAX is negative in the host int64 and
+ * must clamp to max, not min. Anything not an integer of at most 64 bits on
+ * either side (a float source, a u65+ type) is left unfolded. */
+static int64_t ct_narrow_value(Node *n, int64_t v, bool src_signed) {
+    if (!_comptime_checker || v == CONST_EVAL_FAIL) return CONST_EVAL_FAIL;
+    Type *tt = typemap_get(_comptime_checker, n);
+    Type *st = typemap_get(_comptime_checker, n->intrinsic.args[0]);
+    uint16_t tb = 0, sb = 0; bool ts = false, ss = false;
+    ct_type_width(tt, &tb, &ts);
+    ct_type_width(st, &sb, &ss);
+    if (tb == 0 || tb > 64) return CONST_EVAL_FAIL;
+    if (sb == 0 || sb > 64) return CONST_EVAL_FAIL;
+    if (n->intrinsic.name[0] == 't') return ct_wrap(v, tb, ts);
+    /* saturate */
+    uint64_t umax = tb == 64 ? UINT64_MAX : ((1ULL << tb) - 1);
+    if (ts) {
+        int64_t smax = tb == 64 ? INT64_MAX : (int64_t)((1ULL << (tb - 1)) - 1);
+        int64_t smin = tb == 64 ? INT64_MIN : -(int64_t)(1ULL << (tb - 1));
+        if (!src_signed) return (uint64_t)v > (uint64_t)smax ? smax : v;
+        if (v < smin) return smin;
+        if (v > smax) return smax;
+        return v;
+    }
+    if (src_signed && v < 0) return 0;
+    if ((uint64_t)v > umax) return (int64_t)umax;
+    return v;
+}
+
 static uint16_t ct_expr_bits(Node *n, ComptimeParam *params, int param_count,
                              bool *is_signed, int depth) {
     /* BUG-1016: 0 past the cap means "no width" = no wrap; an expression walk, so the
@@ -13086,8 +13138,9 @@ static uint16_t ct_expr_bits(Node *n, ComptimeParam *params, int param_count,
         }
         return 0;
     }
-    /* BUG-1328: a cast's result has the TARGET's width */
-    if (n->kind == NODE_TYPECAST) {
+    /* BUG-1328: a cast's result has the TARGET's width; so has the result of
+     * `@truncate(T, x)` / `@saturate(T, x)` (BUG-1685) */
+    if (n->kind == NODE_TYPECAST || ct_is_narrowing_intrinsic(n)) {
         uint16_t tb = 0; bool ts = false;
         if (_comptime_checker) ct_type_width(typemap_get(_comptime_checker, n), &tb, &ts);
         if (is_signed) *is_signed = ts;
@@ -13127,6 +13180,14 @@ static int64_t eval_const_expr_subst(Node *n, ComptimeParam *params, int param_c
     if (!n) return CONST_EVAL_FAIL;
     if (n->kind == NODE_TYPECAST)   /* BUG-1328 */
         return ct_cast_value(n, eval_const_expr_subst(n->typecast.expr, params, param_count));
+    if (ct_is_narrowing_intrinsic(n)) {   /* BUG-1685 */
+        bool ss = false;
+        uint16_t sb = ct_expr_bits(n->intrinsic.args[0], params, param_count, &ss, 0);
+        int64_t v = eval_const_expr_subst(n->intrinsic.args[0], params, param_count);
+        /* the operand is folded in ITS width first (a wrap the runtime applies) */
+        if (v != CONST_EVAL_FAIL && sb) v = ct_wrap(v, sb, ss);
+        return ct_narrow_value(n, v, ss);
+    }
     /* substitute parameter references */
     if (n->kind == NODE_IDENT) {
         for (int i = param_count - 1; i >= 0; i--) {   /* BUG-1206: innermost first */
@@ -15592,29 +15653,29 @@ static Type *check_expr_impl(Checker *c, Node *node) {
                     checker_error(c, node->loc.line,
                         "cannot take the address of a call result — it is a temporary "
                         "value with no storage to point at. Bind it to a local first");
+                /* BUG-1679: every other non-place operand — a literal, an
+                 * arithmetic result, a cast, an intrinsic, `&(&x)`, a view
+                 * `&a[0..2]`, a bit-slice, an enum variant — reached GCC
+                 * ("lvalue required"), and `&"text"` COMPILED to the address of
+                 * a stack temporary. The same place query as assignment. */
+                else if (!expr_is_addressable_place(c, node->unary.operand))
+                    checker_error(c, node->loc.line,
+                        "cannot take the address of this expression — it is a value, "
+                        "not a variable, field or element with storage to point at. "
+                        "Bind it to a local first");
             }
-            /* BUG-197/228/254: walk operand to root for volatile/const propagation.
-             * Handles &ident, &arr[i], &s.field, &s.arr[i].field etc. */
+            /* BUG-197/228/254/1541/1691: the qualifiers of the storage `&` names —
+             * ONE query, shared with the `|*v|` captures. */
+            {
+                bool qc = false, qv = false;
+                place_storage_qualifiers(c, node->unary.operand, &qc, &qv);
+                if (qc) result->pointer.is_const = true;
+                if (qv) result->pointer.is_volatile = true;
+            }
+            /* The root variable: VRP address-taken, union / shared-struct rules. */
             {
                 Node *root = node->unary.operand;
                 while (root) {
-                    /* BUG-1541: an element / field reached THROUGH a const (or
-                     * volatile) slice or pointer is const (volatile) memory —
-                     * `*u32 q = &s[1]` from a `const [*]u32 s` handed out a
-                     * writable pointer into .rodata. */
-                    Node *ob = root->kind == NODE_FIELD ? root->field.object
-                             : root->kind == NODE_INDEX ? root->index_expr.object : NULL;
-                    if (ob) {
-                        Type *ot = typemap_get(c, ob);
-                        Type *oe = ot ? type_unwrap_distinct(ot) : NULL;
-                        if (oe && type_dispatch_kind(oe) == TYPE_SLICE) {
-                            if (oe->slice.is_const) result->pointer.is_const = true;
-                            if (oe->slice.is_volatile) result->pointer.is_volatile = true;
-                        } else if (oe && type_dispatch_kind(oe) == TYPE_POINTER) {
-                            if (oe->pointer.is_const) result->pointer.is_const = true;
-                            if (oe->pointer.is_volatile) result->pointer.is_volatile = true;
-                        }
-                    }
                     if (root->kind == NODE_FIELD) root = root->field.object;
                     else if (root->kind == NODE_INDEX) root = root->index_expr.object;
                     else break;
@@ -15622,12 +15683,6 @@ static Type *check_expr_impl(Checker *c, Node *node) {
                 if (root && root->kind == NODE_IDENT) {
                     Symbol *sym = scope_lookup(c->current_scope,
                         root->ident.name, (uint32_t)root->ident.name_len);
-                    if (sym && sym->is_volatile) {
-                        result->pointer.is_volatile = true;
-                    }
-                    if (sym && sym->is_const) {
-                        result->pointer.is_const = true;
-                    }
                     /* BUG-479: mark variable as address-taken in VRP.
                      * Once &var exists ANYWHERE, VRP range is permanently
                      * unreliable — pointer writes can change value at any time.
@@ -21043,28 +21098,18 @@ static Type *check_expr_impl(Checker *c, Node *node) {
             }
         }
 
-        /* F3 (2026-08-02): the missing FOURTH arm of the family above. The
-         * three CONTROL-FLOW orelse forms are banned in a defer body; the
-         * VALUE/BLOCK form (`x orelse v`, `x orelse { ... }`) was not, and it is
-         * an EMISSION IMPOSSIBILITY on this path — defer bodies are emitted from
-         * raw AST via emit_rewritten_node, which has no NODE_ORELSE handler
-         * (orelse needs the branch+temp lowering the raw emitter cannot
-         * express). Verified on main: the emitted C carried TWO
-         * `_zer_trap("compiler bug: unhandled NODE kind")` calls, so the user
-         * saw an internal-compiler-bug message instead of a source-level error.
-         *
-         * Ban criterion 2 (emission impossibility), same as yield/await in a
-         * defer — not a policy choice. The fix is to move the orelse before the
-         * defer, which the message says. */
-        if (c->defer_depth > 0 &&
-            !node->orelse.fallback_is_return &&
-            !node->orelse.fallback_is_break &&
-            !node->orelse.fallback_is_continue) {
-            checker_error(c, node->loc.line,
-                "cannot use 'orelse' with a value/block fallback inside a defer "
-                "body — defer bodies cannot express orelse's branch; compute the "
-                "value before the defer");
-        }
+        /* BUG-1689: the VALUE / BLOCK orelse form (`x orelse v`, `x orelse {
+         * ... }`) is allowed in a defer body. It was banned (F3, 2026-08-02) as an
+         * EMISSION impossibility — the defer body was emitted from raw AST, which
+         * has no NODE_ORELSE arm. The body is lowered to IR once at registration
+         * and every fire clones that template (refactor L), so the orelse gets
+         * its branch and temps like anywhere else. The control-flow forms stay
+         * banned above (a return / break / continue would leave the cleanup), and
+         * so does any break / continue / goto INSIDE a fallback block (the
+         * defer-body rules of BUG-947 / BUG-1012 see the block like any other).
+         * Measured before lifting: each safety verdict (use-after-free through
+         * the join, double free, leak, maybe-freed, escape) is the same for the
+         * statement in a defer as at the end of the function. */
 
         if (node->orelse.fallback_is_return ||
             node->orelse.fallback_is_break ||
@@ -23654,26 +23699,14 @@ static Type *check_expr_impl(Checker *c, Node *node) {
                         sk == TYPE_ARRAY ? "; slice it with 'arr[0..]'" : "");
                 }
             }
-            /* BUG-238: reject @cstr to const destination */
-            if (node->intrinsic.arg_count >= 1 &&
-                node->intrinsic.args[0]->kind == NODE_IDENT) {
-                Symbol *dst_sym = scope_lookup(c->current_scope,
-                    node->intrinsic.args[0]->ident.name,
-                    (uint32_t)node->intrinsic.args[0]->ident.name_len);
-                if (dst_sym && dst_sym->is_const) {
-                    checker_error(c, node->loc.line,
-                        "@cstr destination '%.*s' is const — cannot write to read-only buffer",
-                        (int)dst_sym->name_len, dst_sym->name);
-                }
-            }
-            /* BUG-241: also check if destination type is const pointer */
-            if (node->intrinsic.arg_count >= 1) {
-                Type *dst_type = typemap_get(c, node->intrinsic.args[0]);
-                if (dst_type && dst_type->kind == TYPE_POINTER && dst_type->pointer.is_const) {
-                    checker_error(c, node->loc.line,
-                        "@cstr destination is a const pointer — cannot write to read-only memory");
-                }
-            }
+            /* BUG-238 / BUG-241 / BUG-1692: a const destination — the ONE
+             * intrinsic const-write check. @cstr kept its own two tests (a const
+             * NAME, a raw-kind const POINTER) and missed a `const [*]u8` slice and
+             * a const array reached through a field or a const pointer: each
+             * compiled and wrote .rodata. */
+            if (node->intrinsic.arg_count >= 1)
+                check_intrinsic_writes_const(c, node->intrinsic.args[0],
+                                             node->loc.line, "cstr", 4);
             /* Gap 27 fix: reject raw `*u8` / `*T` as @cstr destination —
              * no compile-time OR runtime bounds check is possible (raw
              * pointer carries no length). Fixed arrays (`u8[N]`) get
@@ -24647,7 +24680,54 @@ static void ring_push_value_check(Checker *c, Type *elt, Node *arg, int line) {
  * `@bitcast(u32, x) = 9` COMPILED and threw the write away (x unchanged). A
  * field / index through a pointer, slice or Handle names storage whatever the
  * object expression is (`f().x`, `pool.get(h).x`, `sl()[0]`). */
-static bool expr_is_assignable_place(Checker *c, Node *t, int depth) {
+/* BUG-1691: the ONE query "which qualifiers does the STORAGE this place names
+ * carry?" — read by every sink that hands out a pointer INTO a place: the `&`
+ * operand and the `|*v|` captures of an if-unwrap and of a switch. A step
+ * through a pointer or a slice (a field / element reached through it, or an
+ * explicit `*p`) takes the qualifiers of THAT reference and ends the walk — the
+ * storage is its pointee; otherwise the walk reaches the root variable and takes
+ * its binding's. The capture sites each had a root-only copy of this walk, so
+ * `if (cpo.o) |*v| { *v = 9; }` through a `const *O` wrote into .rodata, and
+ * the `&` sink had no deref step (`&(*cp)`). */
+static void place_storage_qualifiers(Checker *c, Node *place, bool *is_const,
+                                     bool *is_volatile) {
+    Node *root = place;
+    while (root) {
+        Node *ob = root->kind == NODE_FIELD ? root->field.object
+                 : root->kind == NODE_INDEX ? root->index_expr.object
+                 : (root->kind == NODE_UNARY && root->unary.op == TOK_STAR)
+                   ? root->unary.operand : NULL;
+        if (!ob) break;
+        Type *ot = typemap_get(c, ob);
+        Type *oe = ot ? type_unwrap_distinct(ot) : NULL;
+        if (oe && type_dispatch_kind(oe) == TYPE_SLICE) {
+            if (oe->slice.is_const) *is_const = true;
+            if (oe->slice.is_volatile) *is_volatile = true;
+            return;
+        }
+        if (oe && type_dispatch_kind(oe) == TYPE_POINTER) {
+            if (oe->pointer.is_const) *is_const = true;
+            if (oe->pointer.is_volatile) *is_volatile = true;
+            return;
+        }
+        if (root->kind == NODE_UNARY) return;   /* `*x` of a non-pointer: refused elsewhere */
+        root = ob;
+    }
+    if (root && root->kind == NODE_IDENT) {
+        Symbol *sym = scope_lookup(c->current_scope,
+            root->ident.name, (uint32_t)root->ident.name_len);
+        if (sym && sym->is_const) *is_const = true;
+        if (sym && sym->is_volatile) *is_volatile = true;
+    }
+}
+
+/* The one PLACE query, two polarities. `for_addr` asks "does `&t` name an
+ * object?" — the address-of sink (BUG-1679): there a BIT-slice is not a place
+ * (no address), and a string literal is not one either (`&"hi"` was emitted as
+ * the address of a C compound literal with AUTOMATIC storage, returned dangling
+ * from a function). In both polarities `E.a` — a field access on an ENUM — is a
+ * variant constant, not storage (`E.a = E.b` and `&E.a` reached GCC). */
+static bool expr_is_place_r(Checker *c, Node *t, int depth, bool for_addr) {
     if (!t || depth > ZER_EXPR_WALK_MAX) return false;
     switch (t->kind) {
     case NODE_IDENT: return true;
@@ -24657,12 +24737,15 @@ static bool expr_is_assignable_place(Checker *c, Node *t, int depth) {
                   : t->kind == NODE_INDEX ? t->index_expr.object : t->slice.object;
         TypeKind ok = type_dispatch_kind(checker_get_type(c, obj));
         /* a SLICE is a place only as a BIT-slice of an integer (`reg[7..4] = v`);
-         * a slice of an array / slice is a view VALUE (`a[0..2] = s` reached GCC) */
-        if (t->kind == NODE_SLICE && !type_is_integer(checker_get_type(c, obj)))
+         * a slice of an array / slice is a view VALUE (`a[0..2] = s` reached GCC).
+         * A bit-slice has no address. */
+        if (t->kind == NODE_SLICE &&
+            (for_addr || !type_is_integer(checker_get_type(c, obj))))
             return false;
+        if (t->kind == NODE_FIELD && ok == TYPE_ENUM) return false;
         if (ok == TYPE_POINTER || ok == TYPE_SLICE || ok == TYPE_HANDLE)
             return true;
-        return expr_is_assignable_place(c, obj, depth + 1);
+        return expr_is_place_r(c, obj, depth + 1, for_addr);
     }
     case NODE_INT_LIT: case NODE_FLOAT_LIT: case NODE_STRING_LIT:
     case NODE_CHAR_LIT: case NODE_BOOL_LIT: case NODE_NULL_LIT:
@@ -24680,6 +24763,12 @@ static bool expr_is_assignable_place(Checker *c, Node *t, int depth) {
         return false;
     }
     return false;
+}
+static bool expr_is_assignable_place(Checker *c, Node *t, int depth) {
+    return expr_is_place_r(c, t, depth, false);
+}
+static bool expr_is_addressable_place(Checker *c, Node *t) {
+    return expr_is_place_r(c, t, 0, true);
 }
 
 /* Lazy compute function properties with DFS cycle detection.
@@ -31671,20 +31760,15 @@ static void check_stmt_impl(Checker *c, Node *node) {
                             "assign the field back as its own (auto-locked) statement",
                             (int)node->if_stmt.capture_name_len, node->if_stmt.capture_name,
                             (int)node->if_stmt.capture_name_len, node->if_stmt.capture_name);
-                    /* BUG-305: if source is const, capture pointer must be const */
+                    /* BUG-305 / BUG-1691: the capture points at the optional's
+                     * storage — it carries that storage's qualifiers (through a
+                     * const / volatile pointer or slice too, not only a const root). */
                     cap_const = false;
                     {
-                        Node *cr = node->if_stmt.cond;
-                        while (cr && (cr->kind == NODE_FIELD || cr->kind == NODE_INDEX))
-                            cr = cr->kind == NODE_FIELD ? cr->field.object : cr->index_expr.object;
-                        if (cr && cr->kind == NODE_IDENT) {
-                            Symbol *cs = scope_lookup(c->current_scope,
-                                cr->ident.name, (uint32_t)cr->ident.name_len);
-                            if (cs && cs->is_const) {
-                                cap_const = true;
-                                cap_type->pointer.is_const = true;
-                            }
-                        }
+                        bool qc = false, qv = false;
+                        place_storage_qualifiers(c, node->if_stmt.cond, &qc, &qv);
+                        if (qc) { cap_const = true; cap_type->pointer.is_const = true; }
+                        if (qv) cap_type->pointer.is_volatile = true;
                     }
                 } else {
                     /* Red Team V13: move struct value capture creates duplicate owner.
@@ -32822,17 +32906,10 @@ static void check_stmt_impl(Checker *c, Node *node) {
                 bool cap_const;
 
                 /* BUG-326: check if source is const — walk to root ident */
-                bool switch_src_const = false;
-                {
-                    Node *cr = node->switch_stmt.expr;
-                    while (cr && (cr->kind == NODE_FIELD || cr->kind == NODE_INDEX))
-                        cr = cr->kind == NODE_FIELD ? cr->field.object : cr->index_expr.object;
-                    if (cr && cr->kind == NODE_IDENT) {
-                        Symbol *cs = scope_lookup(c->current_scope,
-                            cr->ident.name, (uint32_t)cr->ident.name_len);
-                        if (cs && cs->is_const) switch_src_const = true;
-                    }
-                }
+                /* BUG-326 / BUG-1691: a `|*x|` arm points at the subject's storage */
+                bool switch_src_const = false, switch_src_volatile = false;
+                place_storage_qualifiers(c, node->switch_stmt.expr,
+                                         &switch_src_const, &switch_src_volatile);
 
                 if (expr_eff->kind == TYPE_UNION) {
                     /* tagged union switch — look up variant type */
@@ -32907,6 +32984,7 @@ static void check_stmt_impl(Checker *c, Node *node) {
                         cap_type = type_pointer(c->arena, variant_type);
                         cap_const = switch_src_const; /* BUG-326 */
                         if (cap_const) cap_type->pointer.is_const = true;
+                        if (switch_src_volatile) cap_type->pointer.is_volatile = true;
                     } else {
                         /* BUG-480: move struct value capture in switch creates copy —
                          * two owners of unique resource. Force pointer capture.
@@ -32932,6 +33010,7 @@ static void check_stmt_impl(Checker *c, Node *node) {
                         cap_type = type_pointer(c->arena, unwrapped);
                         cap_const = switch_src_const; /* BUG-326 */
                         if (cap_const) cap_type->pointer.is_const = true;
+                        if (switch_src_volatile) cap_type->pointer.is_volatile = true;
                     } else {
                         /* BUG-480: same move struct check for optional switch */
                         {
@@ -43494,6 +43573,17 @@ static bool find_return_range(Checker *c, Node *node, int64_t *out_min, int64_t 
 static int classify_return_root(Checker *c, Node *rexpr, uint64_t *mask_out) {
     if (!rexpr) return RET_STATIC;               /* bare return — no value */
     if (rexpr->kind == NODE_NULL_LIT) return RET_STATIC;
+    /* BUG-1688: a LITERAL has no provenance either. A string literal's bytes are
+     * static storage (a C string literal) and its slice header is returned by
+     * value; a scalar literal is no reference at all. Classified UNKNOWN (the
+     * root walk below stops at anything but a name), so `const [*]u8 pick(const
+     * [*]u8 unused) { return "x"; }` called with a local was refused at
+     * `return pick(buf)` — "stack memory may escape". `&"x"` is not a value
+     * (BUG-1679), so no literal here can carry a stack address. */
+    if (rexpr->kind == NODE_STRING_LIT || rexpr->kind == NODE_INT_LIT ||
+        rexpr->kind == NODE_FLOAT_LIT || rexpr->kind == NODE_BOOL_LIT ||
+        rexpr->kind == NODE_CHAR_LIT)
+        return RET_STATIC;
     /* BUG-995: an INTEGER-typed return. FORMING a reference aliases; READING a
      * value does not (CLAUDE.md, the pointer-vs-scalar refinement): `return
      * s.len`, `return arr[i]`, `return *p` copy a scalar OUT of the param's

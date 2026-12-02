@@ -220,7 +220,7 @@ same commit as the code.
 | `audit_matrix.sh` | `OK — every construct x context verdict holds.` |
 
 Plus the axis-crossed grids `tests/test_*_matrix.c` (shape, escape, keep, cflow, conc, access,
-view-alias, hw, async, asm, defer-goto, vrp-position, vrp-fact), each printing
+view-alias, hw, async, asm, defer-goto, vrp-position, vrp-fact, flow), each printing
 `=== <name>-matrix: N/N cells correct ===`, and `tests/test_lib.sh` (the standard library
 in `lib/` builds and runs). A grid may assert a RUNTIME VALUE, not just accept / reject —
 use that when the defect is a silent miscompile. Grids are safe to run concurrently (each
@@ -230,7 +230,7 @@ uses `ZT()` from `tests/zer_tmp.h`; a new grid must too).
 `tools/grammar_closure_probe.sh`, `tools/qualifier_closure_probe.sh`,
 `tools/cross_target_sweep.sh`, the firmware examples. **Nothing in `make check` compiles
 the emitted C for any target but the host**: after touching per-arch emission (`@critical`,
-`@cpu_*`, barriers, the trap) run `bash tools/cross_target_sweep.sh`.
+`@cpu_*`, barriers, the trap) run `bash tools/cross_target_sweep.sh` (its clang targets need no cross-GCC).
 
 ## ZER Language — Complete Quick Reference
 

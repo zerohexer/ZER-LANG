@@ -1,0 +1,19 @@
+// BUG-1691 positive: through a MUTABLE pointer the capture and `&(*p)` stay
+// writable; through a const one they are readable as const.
+struct O { ?u32 o; }
+u32 rd(const *u32 p) { return *p; }
+void bump(*O mpo) { if (mpo.o) |*v| { *v += 1; } }
+u32 peek(const *O cpo) { if (cpo.o) |*v| { return *v; } return 0; }
+i32 main() {
+    O o = { .o = 4 };
+    bump(&o);
+    if (peek(&o) != 5) { return 1; }
+    u32 x = 7;
+    *u32 mp = &x;
+    *u32 w = &(*mp);
+    *w = 8;
+    const *u32 cp = &x;
+    const *u32 cw = &(*cp);
+    if (rd(cw) != 8) { return 2; }
+    return 0;
+}

@@ -211,6 +211,33 @@ Language infrastructure:
 
 **Docker image:** `zer-vst` — coqorg/coq:8.18 + coq-iris 4.2 + coq-stdpp 1.10 + **coq-vst 3.0beta2** + coq-vst-zlist + CompCert `clightgen` 3.13.
 
+**Licensing of the Level-3 toolchain (checked 2026-12-02 against the upstream LICENSE
+files and file headers; a reading of the texts, not legal advice).**
+- **VST itself** (msl, sepcomp, veric, floyd, concurrency) is **BSD 2-clause** — no
+  commercial restriction. Its vendored `compcert/` subdirectory is the DUAL-licensed part
+  of CompCert (VST's LICENSE warns that `compcert_new/` is not entirely dual-licensed).
+- **CompCert** is under the **INRIA Non-Commercial License** ("limited to noncommercial
+  use"; commercial use needs a Software Usage Agreement from AbsInt), EXCEPT the files its
+  LICENSE lists as also available under **LGPL 2.1+**: all of `lib/`, `common/`,
+  `cparser/`, `export/`, and in `cfrontend/` only `C2C.ml, Clight.v, ClightBigstep.v,
+  Cop.v, CPragmas.ml, Csem.v, Cstrategy.v, Csyntax.v, Ctypes.v, Ctyping.v,
+  PrintClight.ml, PrintCsyntax.ml`.
+- **`clightgen` is the one non-LGPL piece we run.** Its driver (`export/ExportDriver.ml`,
+  LGPL) calls `SimplExpr.transl_program` and `SimplLocals.transf_program`, and
+  `cfrontend/SimplExpr.v` (likewise SimplLocals) carries the header "distributed under
+  the terms of the INRIA Non-Commercial License Agreement" ONLY. So the `clightgen`
+  BINARY contains non-commercial-only code.
+- **What ZER ships contains none of it.** `zerc` does not link VST or CompCert; the
+  proofs and the generated `src/safety/*.v` are development artifacts. The open question
+  for a commercial build is therefore only whether RUNNING `clightgen` in a commercial
+  development process is "use that aims to procure commercial gain" under the INRIA
+  terms — the conservative reading is yes. Options, cheapest first: (1) keep the VST
+  proofs in the open-source line only and run them there; (2) an AbsInt CompCert licence
+  for the commercial CI; (3) produce the Clight ASTs without SimplExpr/SimplLocals
+  (`-csyntax` output plus our own LGPL-side lowering — a real project); (4) RefinedC.
+  RefinedC's licence was NOT checked in this session (its host was not reachable from
+  the session's network); check its LICENSE, and its C front end's, before choosing it.
+
 **Build:**
 ```bash
 make check-vst-image    # one-time; compiles CompCert + VST from source

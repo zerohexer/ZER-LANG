@@ -1,0 +1,9 @@
+// expect-error: @cstr writes through its buffer argument, which is const
+// BUG-1692: @cstr kept its own const-destination tests (a const NAME, a const
+// POINTER) instead of the shared intrinsic const-write check, and a
+// `const [*]u8` slice passed neither. Pre-fix: built, and wrote "XY" over a
+// string literal in .rodata (a fault hosted; on bare metal a silent write to
+// flash that neither faults nor takes effect).
+const [*]u8 MSG = "abcdefgh";
+void t(const [*]u8 cs) { @cstr(cs, "XY"); }
+i32 main() { t(MSG); return 0; }

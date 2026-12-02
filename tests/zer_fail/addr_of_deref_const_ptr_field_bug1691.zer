@@ -1,0 +1,9 @@
+// expect-error: cannot initialize mutable pointer from const
+// BUG-1691: the field spelling of the same step — `&(*cpp).f`.
+struct P { u32 f; }
+const P GP = { .f = 3 };
+void t(const *P cpp) {
+    *u32 w = &(*cpp).f;
+    *w = 5;
+}
+i32 main() { t(&GP); return 0; }

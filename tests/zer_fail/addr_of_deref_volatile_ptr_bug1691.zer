@@ -1,0 +1,8 @@
+// expect-error: cannot initialize non-volatile pointer from volatile
+// BUG-1691: `&(*vp)` from a `volatile *u32` was a plain `*u32` — GCC may then
+// cache or drop the register accesses made through it.
+void t(volatile *u32 vp) {
+    *u32 w = &(*vp);
+    *w = 5;
+}
+i32 main() { return 0; }

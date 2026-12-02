@@ -192,6 +192,10 @@ typedef struct {
         const char *suffix;     /* arena-owned mangled suffix */
         Type *elem;             /* the element type (distinct-unwrapped) */
         bool emitted;
+        bool is_opt2;           /* BUG-1683: not a slice — the nested optional
+                                 * `?elem` with elem itself an optional (the
+                                 * type of `Ring(?T, N).pop()`), emitted as
+                                 * `_zer_xopt2_<suffix>` */
     } *xslices;
     int xslice_count;
     int xslice_capacity;

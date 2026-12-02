@@ -52,7 +52,21 @@ DIR="${2:-tests/zer}"
 if [ ! -x "$ZERC" ]; then echo "no zerc at $ZERC"; exit 2; fi
 
 # target-triple-gcc | extra flags | label
+# clang cross-compiles to every target below with no sysroot; the emitted C
+# needs only three libc headers, stubbed in tools/xt_stubinc (prototypes only —
+# this sweep compiles, it never links). Added for BUG-1684: riscv32 had no
+# cross-GCC on any machine that ran this script, so `sd` on RV32 was never seen.
+XT_STUB="$(cd "$(dirname "$0")" && pwd)/xt_stubinc"
+CLANG_RES="$(clang -print-resource-dir 2>/dev/null)"
+CLANG_BARE="-ffreestanding -nostdinc -isystem $XT_STUB -isystem $CLANG_RES/include"
+
 TARGETS="
+clang|--target=riscv32-unknown-elf -march=rv32imac $CLANG_BARE|riscv32 bare (clang)
+clang|--target=riscv64-unknown-elf $CLANG_BARE|riscv64 bare (clang)
+clang|--target=aarch64-none-elf $CLANG_BARE|aarch64 bare (clang)
+clang|--target=thumbv7em-none-eabi -mcpu=cortex-m4 $CLANG_BARE|cortex-m4 bare (clang)
+clang|--target=armv7a-none-eabi $CLANG_BARE|arm A-profile bare (clang)
+clang|--target=i686-unknown-linux-gnu $CLANG_BARE|i686 bare (clang)
 aarch64-linux-gnu-gcc||aarch64 hosted
 aarch64-linux-gnu-gcc|-ffreestanding|aarch64 bare
 arm-linux-gnueabihf-gcc||arm A-profile hosted
@@ -70,9 +84,12 @@ riscv64-linux-gnu-gcc|-ffreestanding|riscv64 bare
 #   orelse_in_asm_operand  — same, an x86 asm block.
 #   cinclude_*/cinterop_*  — needs a companion .h on the include path.
 #   uN_128bit_*            — `__int128` does not exist on a 32-bit target.
-#   dalpha4_context_switch — names specific callee-saved registers, which GCC
-#                            reserves on ARM/RISC-V ("s0 cannot be used in asm").
-#                            A real limitation, recorded in limitations.md.
+#   dalpha4_context_switch — under a cross-GCC only: names specific callee-saved
+#                            registers, which GCC reserves on ARM/RISC-V when it
+#                            keeps a frame pointer ("s0 cannot be used in asm";
+#                            limitations.md, "Values / bare metal"). clang builds it
+#                            on all six clang targets, so there it is NOT excused —
+#                            excusing it everywhere hid BUG-1684 (RV64 `sd` on RV32).
 #   dalpha12_privileged_*  — `@cpu_syscall`/`sysret`/`iret` have no 32-bit ARM
 #                            implementation and say so with a loud `#error`.
 #   barrier_*/sem_*/       — Barrier and Semaphore are pthread-based, so they
@@ -86,12 +103,21 @@ riscv64-linux-gnu-gcc|-ffreestanding|riscv64 bare
 #                            ("storage size of '_zer_ts0' isn't known") rather than
 #                            a named reason — a message-quality residual of
 #                            BUG-1022, recorded in limitations.md. Only `bare`.
+# A thread, a lock or a 128-bit integer on a FREESTANDING / 32-bit target is
+# refused by the C compiler by design: the preamble includes <pthread.h> only on
+# a hosted build, and only 64-bit targets have __int128. Not a per-arch arm.
+hosted_only_err() {
+    case "$1" in *-ffreestanding*) ;; *) return 1 ;; esac
+    # the FIRST error decides: the rest cascade from it
+    printf '%s' "$2" | grep -iE 'error' | head -1 | grep -qE "pthread|sched_yield|__int128|_zer_opt_u128|_zer_opt_i128|ZER_Barrier_requires|ZER_Semaphore_requires|clock_gettime|nanosleep|struct timespec"
+}
+
 is_expected() {
+    case "$1:$2" in dalpha4_context_switch:*gcc*) return 0 ;; esac
     case "$1" in
         asm_*|orelse_in_asm_operand_ok) return 0 ;;
         cinclude_*|cinterop_*)          return 0 ;;
         uN_128bit_*)                    return 0 ;;
-        dalpha4_context_switch)         return 0 ;;
         dalpha12_privileged_transitions) return 0 ;;
         barrier_*|sem_*|resource_pointer_param_ok) return 0 ;;
         rt_sem_*|rc_sem_*|rt_conc_*|rc_cond_*|rt_cond_*) return 0 ;;
@@ -99,7 +125,10 @@ is_expected() {
     return 1
 }
 
-: > /tmp/_zer_xt_count
+# a private scratch dir: two sweeps (or a sweep and a grid) must not share files
+XT_TMP=$(mktemp -d)
+trap 'rm -rf "$XT_TMP"' EXIT
+: > "$XT_TMP/count"
 printf '%s' "$TARGETS" | while IFS='|' read -r cc flags label; do
     [ -z "$cc" ] && continue
     if ! command -v "$cc" >/dev/null 2>&1; then
@@ -109,10 +138,10 @@ printf '%s' "$TARGETS" | while IFS='|' read -r cc flags label; do
     built=0; expected=0; unexpected=0; names=""
     for f in "$DIR"/*.zer; do
         b=$(basename "$f" .zer)
-        "$ZERC" "$f" -o /tmp/_zer_xt.c >/dev/null 2>/dev/null || continue
-        if err=$($cc $flags -fwrapv -w -c -o /tmp/_zer_xt.o /tmp/_zer_xt.c 2>&1) && [ -z "$err" ]; then
+        "$ZERC" "$f" -o "$XT_TMP/xt.c" >/dev/null 2>/dev/null || continue
+        if err=$($cc $flags -fwrapv -w -c -o "$XT_TMP/xt.o" "$XT_TMP/xt.c" 2>&1) && [ -z "$err" ]; then
             built=$((built + 1))
-        elif is_expected "$b"; then
+        elif is_expected "$b" "$cc" || hosted_only_err "$flags" "$err"; then
             expected=$((expected + 1))
         else
             unexpected=$((unexpected + 1))
@@ -122,12 +151,11 @@ printf '%s' "$TARGETS" | while IFS='|' read -r cc flags label; do
     done
     printf '  %-26s built=%-4d expected-fail=%-3d UNEXPECTED=%d%s\n' \
            "$label" "$built" "$expected" "$unexpected" "$names"
-    echo "$unexpected" >> /tmp/_zer_xt_count
+    echo "$unexpected" >> "$XT_TMP/count"
 done
 
 echo ""
-TOTAL_UNEXPECTED=$(awk '{s+=$1} END{print s+0}' /tmp/_zer_xt_count 2>/dev/null)
-rm -f /tmp/_zer_xt_count
+TOTAL_UNEXPECTED=$(awk '{s+=$1} END{print s+0}' "$XT_TMP/count" 2>/dev/null)
 if [ "$TOTAL_UNEXPECTED" -eq 0 ]; then
     echo "OK — the emitted C builds for every available cross-target."
     exit 0

@@ -1,0 +1,15 @@
+// BUG-1687: `?[*]T[N]` is an ARRAY of N optional slices — the rule `?T[N]` and
+// `?*T[N]` already follow. The slice handler parsed `T[N]` as the element, so
+// `?[*]u8[2] a;` was one optional slice of `u8[2]` arrays and `a[1] = s` failed
+// with "cannot index".
+u8[3] GB;
+i32 main() {
+    ?[*]u8[2] a;
+    GB[1] = 5;
+    a[1] = GB[0..3];
+    if (a[0]) |s| { return 1; }
+    if (a[1]) |s| { if (s[1] != 5) { return 2; } } else { return 3; }
+    [*]?[*]u8 v = a;
+    if (v.len != 2) { return 4; }
+    return 0;
+}
